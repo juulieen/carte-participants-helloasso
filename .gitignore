@@ -1,0 +1,22 @@
+# Systèmes et éditeurs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Outils
+node_modules/
+__pycache__/
+*.pyc
+
+# Identifiants HelloAsso : uniquement dans l'environnement
+.env
+.env.*
+
+# Exports réels et cartes générées : jamais dans le dépôt
+*.xlsx
+*.xls
+*.ods
+*.csv
+!demo/*.csv
+carte-*.json
