@@ -252,14 +252,27 @@
 
   /* ------------------------------------------------------------ communes */
 
+  /** Champs demandés à geo.api.gouv.fr pour résoudre une commune (l'EPCI sert à la vue par intercommunalité). */
+  const GEO_FIELDS = 'nom,code,centre,codeDepartement,population,codeEpci,epci';
+
   /** Réponse de geo.api.gouv.fr → commune compacte. */
   function toCommune(c) {
     if (!c || !c.centre || !c.centre.coordinates) return null;
+    const epci = c.epci || {};
     return {
       id: c.code, nom: c.nom, dept: c.codeDepartement || '',
       population: c.population || 0,
+      epci: c.codeEpci || epci.code || '', epciNom: epci.nom || '',
       lng: c.centre.coordinates[0], lat: c.centre.coordinates[1],
     };
+  }
+
+  /** Comparaison simple et déterministe (la même qu'en Python : ordre des caractères). */
+  function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+
+  /** Clé du plus gros total d'un dictionnaire { clé: total } ; à égalité, la plus petite clé. */
+  function topKey(totals) {
+    return Object.keys(totals).sort((a, b) => (totals[b] - totals[a]) || cmp(a, b))[0];
   }
 
   /** Homonymes exacts (après normalisation) d'un nom cherché. */
@@ -310,20 +323,30 @@
     return list.reduce((a, b) => (b.nom.length > a.nom.length ? b : a));
   }
 
-  /** Code postal partagé sans commune écrite : un « secteur » au barycentre pondéré par la population. */
+  /**
+   * Code postal partagé sans commune écrite : un « secteur » au barycentre pondéré par la population.
+   * Il garde la liste de ses communes (noms et codes INSEE, de la plus peuplée à la moins peuplée).
+   * Département et intercommunalité : ceux qui réunissent le plus d'habitants de ses communes
+   * (à égalité, le plus petit code).
+   */
   function sector(cp, candidates) {
     const w = c => Math.max(c.population, 1);
     const total = candidates.reduce((s, c) => s + w(c), 0);
     const byPop = candidates.slice().sort((a, b) => b.population - a.population);
-    const depts = {};
-    for (const c of candidates) depts[c.dept] = (depts[c.dept] || 0) + w(c);
-    const dept = Object.keys(depts).sort((a, b) => depts[b] - depts[a])[0];
+    const depts = {}, epcis = {}, epciNames = {};
+    for (const c of candidates) {
+      depts[c.dept] = (depts[c.dept] || 0) + w(c);
+      if (c.epci) { epcis[c.epci] = (epcis[c.epci] || 0) + w(c); epciNames[c.epci] = c.epciNom || ''; }
+    }
+    const epci = topKey(epcis) || '';
     return {
       id: 'cp:' + cp,
       nom: 'Secteur ' + cp,
-      dept,
+      dept: topKey(depts),
       population: total,
       communes: byPop.map(c => c.nom),
+      codes: byPop.map(c => c.id),
+      epci, epciNom: epci ? epciNames[epci] : '',
       lng: candidates.reduce((s, c) => s + c.lng * w(c), 0) / total,
       lat: candidates.reduce((s, c) => s + c.lat * w(c), 0) / total,
     };
@@ -399,7 +422,7 @@
     for (const r of results) {
       if (r.status === 'found' && r.how !== 'nom' && r.place.dept) counts[r.place.dept] = (counts[r.place.dept] || 0) + 1;
     }
-    return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || '';
+    return topKey(counts) || '';
   }
 
   /**
@@ -486,14 +509,11 @@
       located++;
       if (reg.viaPayer) viaPayer++;
       const p = r.place;
-      const c = byId.get(p.id) || {
-        id: p.id, nom: p.nom, dept: p.dept, lng: round4(p.lng), lat: round4(p.lat), count: 0,
-        ...(p.communes ? { communes: p.communes } : {}),
-      };
+      const c = byId.get(p.id) || placeEntry(p);
       c.count++;
       byId.set(p.id, c);
     });
-    const communes = [...byId.values()].sort((a, b) => b.count - a.count || a.nom.localeCompare(b.nom, 'fr'));
+    const communes = [...byId.values()].sort(byCount);
     return {
       rows: regs.length, participants, located, viaPayer, foreign, excluded,
       unresolved: [...unresolved.values()].sort((a, b) => b.count - a.count),
@@ -501,13 +521,276 @@
     };
   }
 
+  /**
+   * Commune ou secteur tel qu'il apparaît dans la carte (et dans le JSON) :
+   * `insee` est le code de la commune, ou la liste des codes des communes du secteur.
+   */
+  function placeEntry(p) {
+    const e = {
+      id: p.id, nom: p.nom, dept: p.dept || '',
+      insee: p.codes ? p.codes.slice() : p.id,
+      epci: p.epci || '', epciNom: p.epciNom || '',
+      lng: round4(p.lng), lat: round4(p.lat), count: 0,
+    };
+    if (p.communes) e.communes = p.communes.slice();
+    return e;
+  }
+
+  /** Effectif décroissant, puis nom (sans accents), puis nom exact : le même ordre qu'en Python. */
+  function byCount(a, b) {
+    return (b.count - a.count) || cmp(norm(a.nom), norm(b.nom)) || cmp(a.nom, b.nom);
+  }
+
+  function isSector(c) { return Array.isArray(c.communes); }
+
   /** Effectifs par département, à partir des communes. */
   function departements(communes) {
     const m = new Map();
     for (const c of communes) m.set(c.dept, (m.get(c.dept) || 0) + c.count);
     return [...m.entries()]
       .map(([code, count]) => ({ code, nom: DEPARTEMENTS[code] || '', count }))
-      .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
+      .sort((a, b) => (b.count - a.count) || cmp(a.code, b.code));
+  }
+
+  /**
+   * Effectifs par intercommunalité (EPCI). Un secteur compte entièrement pour l'EPCI
+   * qui réunit le plus d'habitants de ses communes (voir sector()). Les communes
+   * sans EPCI (quelques îles) n'y figurent pas : la carte les montre seules.
+   */
+  function epcis(communes) {
+    const m = new Map();
+    for (const c of communes) {
+      if (!c.epci) continue;
+      const e = m.get(c.epci) || { code: c.epci, nom: '', count: 0 };
+      if (!e.nom && c.epciNom) e.nom = c.epciNom;
+      e.count += c.count;
+      m.set(c.epci, e);
+    }
+    return [...m.values()].sort((a, b) => (b.count - a.count) || cmp(a.code, b.code));
+  }
+
+  /** Code INSEE → secteurs qui couvrent cette commune (une commune peut avoir plusieurs codes postaux). */
+  function sectorsByCommune(communes) {
+    const m = new Map();
+    for (const c of communes) {
+      if (!isSector(c) || !Array.isArray(c.insee)) continue;
+      for (const code of c.insee) {
+        if (!m.has(code)) m.set(code, []);
+        m.get(code).push(c);
+      }
+    }
+    return m;
+  }
+
+  /** Au moins une inscription porte un lieu (code postal, ville ou adresse) ? */
+  function hasAnyPlace(regs) {
+    return (regs || []).some(r => r.cp || r.cpPadded || r.city || r.address);
+  }
+
+  const ADD_FIELD = "Pour tes prochaines inscriptions, ajoute un champ « Code postal » à ton formulaire HelloAsso.";
+
+  /**
+   * Pourquoi ce fichier ne peut donner aucune carte (message à afficher), ou null.
+   * `header` : résultat de findHeader() (null si aucune colonne de lieu reconnue).
+   */
+  function placeProblem(header, regs) {
+    if (!header) {
+      return {
+        kind: 'colonnes',
+        message: "Ce fichier n'a aucune colonne de code postal, de ville ou d'adresse, ni pour les participants " +
+          "ni pour le payeur : la carte ne peut placer personne. Si ces informations sont dans une colonne " +
+          'au nom inhabituel, choisis-la à la main. ' + ADD_FIELD,
+      };
+    }
+    if (!regs || !regs.length) return { kind: 'lignes', message: "Aucune ligne de participant sous l'en-tête de ce fichier." };
+    if (!hasAnyPlace(regs)) {
+      return {
+        kind: 'vide',
+        message: 'Les colonnes de lieu de ce fichier sont vides : aucun participant (ni payeur) ' +
+          "n'a de code postal, de ville ou d'adresse, il n'y a donc rien à placer sur la carte. " + ADD_FIELD,
+      };
+    }
+    return null;
+  }
+
+  /* ------------------------------------------------------------ classes de couleur */
+
+  // Bornes « rondes » : 1, 2, 3, 5, 10, 15, 20, 30, 50, 100, 150…
+  const NICE = [1, 1.5, 2, 3, 5];
+
+  /** Nombre rond le plus proche de x, en échelle logarithmique. */
+  function niceNumber(x) {
+    if (!(x > 1)) return 1;
+    let best = 1, gap = Infinity;
+    const k0 = Math.floor(Math.log10(x));
+    for (let k = Math.max(0, k0 - 1); k <= k0 + 1; k++) {
+      for (const step of NICE) {
+        const v = Math.round(step * Math.pow(10, k) * 10) / 10;
+        if (!Number.isInteger(v)) continue;
+        const d = Math.abs(Math.log(v / x));
+        if (d < gap) { gap = d; best = v; }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Bornes basses des classes de couleur d'un niveau (départements, intercommunalités
+   * ou communes), calculées sur tous les effectifs de ce niveau, donc stables tant
+   * qu'on y reste. Peu de valeurs différentes : une classe par valeur. Sinon
+   * `n` classes en progression géométrique entre le plus petit et le plus grand
+   * effectif, arrondies à des nombres ronds (les effectifs sont très inégaux :
+   * beaucoup de 1, quelques gros). Une classe peut rester vide.
+   */
+  function classBreaks(values, n) {
+    n = n || 5;
+    const vals = (values || []).filter(v => v > 0);
+    if (!vals.length) return [];
+    let lo = Infinity, hi = 0;
+    for (const v of vals) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (hi - lo + 1 <= n) return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+    const breaks = [lo];
+    for (let i = 1; i < n; i++) {
+      const v = niceNumber(lo * Math.pow(hi / lo, i / n));
+      if (v > breaks[breaks.length - 1] && v <= hi) breaks.push(v);
+    }
+    return breaks;
+  }
+
+  /** Indice de la classe d'un effectif (-1 s'il est sous la première borne). */
+  function classOf(value, breaks) {
+    let k = -1;
+    for (let i = 0; i < breaks.length; i++) if (value >= breaks[i]) k = i;
+    return k;
+  }
+
+  /** Teinte (0 à steps-1) d'une classe : les classes s'étalent sur toute la palette. */
+  function shadeOf(k, count, steps) {
+    steps = steps || 5;
+    if (k < 0) return -1;
+    if (count <= 1) return Math.floor(steps / 2);
+    return Math.round((k * (steps - 1)) / (count - 1));
+  }
+
+  /** Libellés des classes : « 1 », « 2 à 4 », … jusqu'au plus grand effectif du niveau. */
+  function classLabels(breaks, max) {
+    const f = n => n.toLocaleString('fr-FR');
+    return breaks.map((b, i) => {
+      const top = i + 1 < breaks.length ? breaks[i + 1] - 1 : Math.max(max || b, b);
+      return top > b ? f(b) + ' à ' + f(top) : f(b);
+    });
+  }
+
+  /* ------------------------------------------------------------ géométrie */
+
+  function polygonsOf(g) {
+    if (!g) return [];
+    if (g.type === 'Polygon') return [g.coordinates];
+    if (g.type === 'MultiPolygon') return g.coordinates;
+    return [];
+  }
+
+  /** Emprise [[ouest, sud], [est, nord]] d'une ou plusieurs géométries, ou null. */
+  function bbox() {
+    let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+    for (const g of arguments) {
+      for (const poly of polygonsOf(g)) {
+        for (const [x, y] of poly[0] || []) {
+          if (x < w) w = x; if (x > e) e = x; if (y < s) s = y; if (y > n) n = y;
+        }
+      }
+    }
+    return isFinite(w) ? [[w, s], [e, n]] : null;
+  }
+
+  function ringArea(r) {
+    let a = 0;
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] - r[i][0]) * (r[j][1] + r[i][1]);
+    return a / 2;
+  }
+
+  /** Au plus `max` points par anneau : la position de l'étiquette n'a pas besoin de plus. */
+  function thin(ring, max) {
+    if (ring.length <= max) return ring;
+    const step = Math.ceil(ring.length / max);
+    const out = ring.filter((_, i) => i % step === 0);
+    out.push(ring[0]);
+    return out;
+  }
+
+  function segDist2(px, py, a, b) {
+    let x = a[0], y = a[1], dx = b[0] - x, dy = b[1] - y;
+    if (dx || dy) {
+      const t = ((px - x) * dx + (py - y) * dy) / (dx * dx + dy * dy);
+      if (t > 1) { x = b[0]; y = b[1]; } else if (t > 0) { x += dx * t; y += dy * t; }
+    }
+    dx = px - x; dy = py - y;
+    return dx * dx + dy * dy;
+  }
+
+  /** Distance signée d'un point au bord d'un polygone (positive dedans). */
+  function polygonDistance(x, y, rings) {
+    let inside = false, min = Infinity;
+    for (const ring of rings) {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const a = ring[i], b = ring[j];
+        if ((a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) inside = !inside;
+        min = Math.min(min, segDist2(x, y, a, b));
+      }
+    }
+    return (inside ? 1 : -1) * Math.sqrt(min);
+  }
+
+  /**
+   * Point le plus éloigné des bords (« pôle d'inaccessibilité », d'après l'algorithme
+   * polylabel de Mapbox) : là où un chiffre tient le mieux, même dans une commune en croissant.
+   */
+  function poleOfInaccessibility(rings, precision) {
+    const outer = rings[0];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of outer) { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; }
+    const size = Math.min(x1 - x0, y1 - y0);
+    if (!(size > 0)) return [x0, y0];
+    const cell = (x, y, h) => { const d = polygonDistance(x, y, rings); return { x, y, h, d, max: d + h * Math.SQRT2 }; };
+    const queue = [];
+    for (let x = x0; x < x1; x += size) for (let y = y0; y < y1; y += size) queue.push(cell(x + size / 2, y + size / 2, size / 2));
+    // Départ : le centre de gravité s'il est dedans, sinon le centre de l'emprise.
+    let a = 0, cx = 0, cy = 0;
+    for (let i = 0, j = outer.length - 1; i < outer.length; j = i++) {
+      const p = outer[i], q = outer[j], f = p[0] * q[1] - q[0] * p[1];
+      cx += (p[0] + q[0]) * f; cy += (p[1] + q[1]) * f; a += f * 3;
+    }
+    let best = a ? cell(cx / a, cy / a, 0) : cell(outer[0][0], outer[0][1], 0);
+    const mid = cell((x0 + x1) / 2, (y0 + y1) / 2, 0);
+    if (mid.d > best.d) best = mid;
+    for (let guard = 0; queue.length && guard < 4000; guard++) {
+      let k = 0;
+      for (let i = 1; i < queue.length; i++) if (queue[i].max > queue[k].max) k = i;
+      const c = queue[k];
+      queue[k] = queue[queue.length - 1];
+      queue.pop();
+      if (c.d > best.d) best = c;
+      if (c.max - best.d <= precision) continue;
+      const h = c.h / 2;
+      queue.push(cell(c.x - h, c.y - h, h), cell(c.x + h, c.y - h, h), cell(c.x - h, c.y + h, h), cell(c.x + h, c.y + h, h));
+    }
+    return [best.x, best.y];
+  }
+
+  /** Où poser le chiffre d'un territoire : dans son plus grand morceau, loin des bords. */
+  function labelPoint(g) {
+    let best = null, area = 0;
+    for (const poly of polygonsOf(g)) {
+      const a = poly[0] ? Math.abs(ringArea(poly[0])) : 0;
+      if (a > area) { area = a; best = poly; }
+    }
+    if (!best) return null;
+    const box = bbox({ type: 'Polygon', coordinates: best });
+    const k = Math.cos((((box[0][1] + box[1][1]) / 2) * Math.PI) / 180) || 1;
+    const rings = best.map(r => thin(r, 400).map(([x, y]) => [x * k, y]));
+    const span = Math.max((box[1][0] - box[0][0]) * k, box[1][1] - box[0][1]);
+    const [x, y] = poleOfInaccessibility(rings, span / 60);
+    return [Math.round((x / k) * 1e5) / 1e5, Math.round(y * 1e5) / 1e5];
   }
 
   /** Distances au lieu de l'événement : la plus lointaine, la médiane (par participant). */
@@ -528,13 +811,15 @@
   /* ------------------------------------------------------------ partage */
 
   const FORMAT = 'carte-participants-helloasso';
+  const VERSION = 2;
+  const INSEE_RE = /^(\d{5}|2[AB]\d{3})$/;
 
   /** Carte agrégée, sans donnée personnelle, rechargeable par la page. */
   function toShare(summary, meta) {
     meta = meta || {};
     return {
       format: FORMAT,
-      version: 1,
+      version: VERSION,
       title: meta.title || '',
       generatedAt: meta.generatedAt || new Date().toISOString().slice(0, 10),
       venue: meta.venue ? { name: meta.venue.name || '', lng: round4(meta.venue.lng), lat: round4(meta.venue.lat) } : null,
@@ -544,24 +829,43 @@
         unresolved: summary.participants - summary.located,
         excluded: { ...summary.excluded },
       },
-      communes: summary.communes.map(c => ({
-        id: c.id, nom: c.nom, dept: c.dept, lng: c.lng, lat: c.lat, count: c.count,
-        ...(c.communes ? { communes: c.communes } : {}),
-      })),
+      communes: summary.communes.map(c => {
+        const e = {
+          id: c.id, nom: c.nom, dept: c.dept,
+          insee: Array.isArray(c.insee) ? c.insee.slice() : (c.insee || ''),
+          epci: c.epci || '', lng: c.lng, lat: c.lat, count: c.count,
+        };
+        if (isSector(c)) e.communes = c.communes.slice();
+        return e;
+      }),
       departements: departements(summary.communes),
+      epcis: epcis(summary.communes),
     };
   }
 
   /** Lit une carte partagée ; lève une erreur lisible si le fichier n'en est pas une. */
   function fromShare(obj) {
     if (!obj || obj.format !== FORMAT) throw new Error("Ce fichier JSON n'est pas une carte exportée par cet outil.");
-    if (obj.version !== 1) throw new Error('Version de carte non prise en charge : ' + obj.version + '.');
+    // Version 1 : sans codes INSEE de secteur ni EPCI ; la page les retrouve avec les contours.
+    if (obj.version !== 1 && obj.version !== VERSION) throw new Error('Version de carte non prise en charge : ' + obj.version + '.');
     const num = v => (typeof v === 'number' && isFinite(v) ? v : NaN);
-    const communes = (obj.communes || []).map(c => ({
-      id: String(c.id || c.nom), nom: String(c.nom || ''), dept: String(c.dept || ''),
-      lng: num(c.lng), lat: num(c.lat), count: Math.max(0, Math.round(num(c.count))) || 0,
-      ...(Array.isArray(c.communes) ? { communes: c.communes.map(String) } : {}),
-    })).filter(c => c.nom && isFinite(c.lng) && isFinite(c.lat) && c.count > 0);
+    const epciNames = new Map((Array.isArray(obj.epcis) ? obj.epcis : []).map(e => [String(e.code), String(e.nom || '')]));
+    const communes = (obj.communes || []).map(c => {
+      const id = String(c.id || c.nom);
+      const sector = Array.isArray(c.communes);
+      // null : EPCI inconnu (carte de version 1) ; '' : commune sans intercommunalité.
+      const epci = typeof c.epci === 'string' ? c.epci : null;
+      const e = {
+        id, nom: String(c.nom || ''), dept: String(c.dept || ''),
+        insee: sector
+          ? (Array.isArray(c.insee) ? c.insee.map(String).filter(x => INSEE_RE.test(x)) : [])
+          : (typeof c.insee === 'string' && INSEE_RE.test(c.insee) ? c.insee : INSEE_RE.test(id) ? id : ''),
+        epci, epciNom: (epci && epciNames.get(epci)) || '',
+        lng: num(c.lng), lat: num(c.lat), count: Math.max(0, Math.round(num(c.count))) || 0,
+      };
+      if (sector) e.communes = c.communes.map(String);
+      return e;
+    }).filter(c => c.nom && isFinite(c.lng) && isFinite(c.lat) && c.count > 0);
     if (!communes.length) throw new Error('Cette carte ne contient aucune commune.');
     const t = obj.totals || {};
     const located = communes.reduce((s, c) => s + c.count, 0);
@@ -576,7 +880,7 @@
         rows: participants, participants, located, viaPayer: 0, foreign: 0,
         excluded: { attente: (t.excluded && t.excluded.attente) || 0, annule: (t.excluded && t.excluded.annule) || 0 },
         unresolved: participants > located ? [{ label: 'non localisés (détail non partagé)', reason: 'partage', count: participants - located }] : [],
-        communes: communes.sort((a, b) => b.count - a.count),
+        communes: communes.sort(byCount),
       },
     };
   }
@@ -607,9 +911,11 @@
 
   return {
     norm, levenshtein, decodeText, sniffSeparator, parseCSV,
-    detectColumns, findHeader, extractRegs, waitingColumnsUsed, isWaiting, cleanCity,
-    toCommune, exactHomonyms, mentions, sector, nameQuery, locate, resolveAll, pool,
-    haversineKm, aggregate, departements, distances, toShare, fromShare,
-    DEPARTEMENTS, FORMAT,
+    detectColumns, findHeader, extractRegs, waitingColumnsUsed, isWaiting, cleanCity, hasAnyPlace, placeProblem,
+    toCommune, exactHomonyms, mentions, sector, topKey, nameQuery, locate, resolveAll, pool,
+    haversineKm, aggregate, isSector, departements, epcis, sectorsByCommune, distances, toShare, fromShare,
+    niceNumber, classBreaks, classOf, shadeOf, classLabels,
+    bbox, labelPoint, polygonDistance,
+    DEPARTEMENTS, FORMAT, VERSION, GEO_FIELDS,
   };
 });

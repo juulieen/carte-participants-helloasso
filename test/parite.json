@@ -1,0 +1,763 @@
+{
+ "_": "Entrée commune aux tests de js/resolve.js et de cli/helloasso_carte.py : les deux doivent produire exactement « expected ». Données inventées.",
+ "postcodes": {
+  "26000": [
+   {
+    "nom": "Valence",
+    "code": "26362",
+    "codeDepartement": "26",
+    "population": 64000,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.91234,
+      44.92345
+     ]
+    },
+    "codeEpci": "200000001",
+    "epci": {
+     "code": "200000001",
+     "nom": "Agglomération exemple"
+    }
+   }
+  ],
+  "26120": [
+   {
+    "nom": "Chabeuil",
+    "code": "26064",
+    "codeDepartement": "26",
+    "population": 6833,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      5.0038,
+      44.9088
+     ]
+    },
+    "codeEpci": "200000001",
+    "epci": {
+     "code": "200000001",
+     "nom": "Agglomération exemple"
+    }
+   },
+   {
+    "nom": "Montélier",
+    "code": "26197",
+    "codeDepartement": "26",
+    "population": 4323,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      5.0201,
+      44.9418
+     ]
+    },
+    "codeEpci": "200000001",
+    "epci": {
+     "code": "200000001",
+     "nom": "Agglomération exemple"
+    }
+   },
+   {
+    "nom": "Malissard",
+    "code": "26170",
+    "codeDepartement": "26",
+    "population": 3294,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.9584,
+      44.9001
+     ]
+    },
+    "codeEpci": "200000001",
+    "epci": {
+     "code": "200000001",
+     "nom": "Agglomération exemple"
+    }
+   },
+   {
+    "nom": "Montmeyran",
+    "code": "26206",
+    "codeDepartement": "26",
+    "population": 2960,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.97,
+      44.83
+     ]
+    },
+    "codeEpci": "200000002",
+    "epci": {
+     "code": "200000002",
+     "nom": "Communauté de communes des Collines (exemple)"
+    }
+   },
+   {
+    "nom": "Upie",
+    "code": "26359",
+    "codeDepartement": "26",
+    "population": 1556,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.98,
+      44.8
+     ]
+    },
+    "codeEpci": "200000002",
+    "epci": {
+     "code": "200000002",
+     "nom": "Communauté de communes des Collines (exemple)"
+    }
+   }
+  ],
+  "85350": [
+   {
+    "nom": "L'Île-d'Yeu",
+    "code": "85113",
+    "codeDepartement": "85",
+    "population": 4900,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      -2.35,
+      46.71
+     ]
+    }
+   }
+  ],
+  "86000": [
+   {
+    "nom": "Poitiers",
+    "code": "86194",
+    "codeDepartement": "86",
+    "population": 89000,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      0.3584,
+      46.5841
+     ]
+    },
+    "codeEpci": "200000004",
+    "epci": {
+     "code": "200000004",
+     "nom": "Communauté urbaine exemple"
+    }
+   }
+  ],
+  "07500": [
+   {
+    "nom": "Guilherand-Granges",
+    "code": "07102",
+    "codeDepartement": "07",
+    "population": 11000,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.87,
+      44.93
+     ]
+    },
+    "codeEpci": "200000003",
+    "epci": {
+     "code": "200000003",
+     "nom": "Communauté de communes de la Rive (exemple)"
+    }
+   }
+  ],
+  "07300": [
+   {
+    "nom": "Tournon-sur-Rhône",
+    "code": "07324",
+    "codeDepartement": "07",
+    "population": 10500,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.83,
+      45.07
+     ]
+    },
+    "codeEpci": "200000003",
+    "epci": {
+     "code": "200000003",
+     "nom": "Communauté de communes de la Rive (exemple)"
+    }
+   },
+   {
+    "nom": "Saint-Jean-de-Muzols",
+    "code": "07262",
+    "codeDepartement": "07",
+    "population": 2500,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.81,
+      45.08
+     ]
+    },
+    "codeEpci": "200000003",
+    "epci": {
+     "code": "200000003",
+     "nom": "Communauté de communes de la Rive (exemple)"
+    }
+   },
+   {
+    "nom": "Mauves",
+    "code": "07152",
+    "codeDepartement": "07",
+    "population": 1200,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.83,
+      45.04
+     ]
+    },
+    "codeEpci": "200000003",
+    "epci": {
+     "code": "200000003",
+     "nom": "Communauté de communes de la Rive (exemple)"
+    }
+   }
+  ]
+ },
+ "names": {
+  "saint vallier": [
+   {
+    "nom": "Saint-Vallier",
+    "code": "71475",
+    "codeDepartement": "71",
+    "population": 8800,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.37,
+      46.64
+     ]
+    }
+   },
+   {
+    "nom": "Saint-Vallier",
+    "code": "26333",
+    "codeDepartement": "26",
+    "population": 4000,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.82,
+      45.18
+     ]
+    },
+    "codeEpci": "200000002",
+    "epci": {
+     "code": "200000002",
+     "nom": "Communauté de communes des Collines (exemple)"
+    }
+   }
+  ],
+  "eurre": [
+   {
+    "nom": "Eurre",
+    "code": "26131",
+    "codeDepartement": "26",
+    "population": 1400,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.99,
+      44.76
+     ]
+    },
+    "codeEpci": "200000002",
+    "epci": {
+     "code": "200000002",
+     "nom": "Communauté de communes des Collines (exemple)"
+    }
+   }
+  ],
+  "etoile sur rhone": [
+   {
+    "nom": "Étoile-sur-Rhône",
+    "code": "26124",
+    "codeDepartement": "26",
+    "population": 5500,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      4.89,
+      44.84
+     ]
+    },
+    "codeEpci": "200000001",
+    "epci": {
+     "code": "200000001",
+     "nom": "Agglomération exemple"
+    }
+   }
+  ],
+  "bellevue": [
+   {
+    "nom": "Saint-Geniès-Bellevue",
+    "code": "31484",
+    "codeDepartement": "31",
+    "population": 2495,
+    "centre": {
+     "type": "Point",
+     "coordinates": [
+      1.48,
+      43.68
+     ]
+    }
+   }
+  ]
+ },
+ "regs": [
+  {
+   "cp": "26000",
+   "cpPadded": "",
+   "city": "Valence",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "26000",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "26000",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": true
+  },
+  {
+   "cp": "26120",
+   "cpPadded": "",
+   "city": "Chabeuil",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "26120",
+   "cpPadded": "",
+   "city": "Malisard",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "26120",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "26120",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "26120",
+   "cpPadded": "",
+   "city": "",
+   "address": "4 chemin des Vignes 26120 Upie",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "07300",
+   "cpPadded": "",
+   "city": "Tournon",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "07300",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "",
+   "cpPadded": "07500",
+   "city": "Guilherand-Granges",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "",
+   "cpPadded": "",
+   "city": "Saint-Vallier",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "",
+   "cpPadded": "",
+   "city": "Eurre",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "",
+   "cpPadded": "",
+   "city": "Étoile-sur-Rhône",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "",
+   "cpPadded": "",
+   "city": "Bellevue",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "85350",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "86000",
+   "cpPadded": "",
+   "city": "Poitiers",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "26000",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": true,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "26000",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": true,
+   "viaPayer": false
+  },
+  {
+   "cp": "1204",
+   "cpPadded": "",
+   "city": "Genève",
+   "address": "",
+   "foreign": true,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  },
+  {
+   "cp": "",
+   "cpPadded": "",
+   "city": "",
+   "address": "",
+   "foreign": false,
+   "waiting": false,
+   "cancelled": false,
+   "viaPayer": false
+  }
+ ],
+ "meta": {
+  "title": "Les Foulées imaginaires (parité)",
+  "venue": {
+   "name": "Champ de Mars, Valence",
+   "lng": 4.88871,
+   "lat": 44.93055
+  },
+  "generatedAt": "2026-12-10"
+ },
+ "deptNames": {
+  "26": "Drôme",
+  "85": "Vendée",
+  "86": "Vienne",
+  "07": "Ardèche"
+ },
+ "expected": {
+  "format": "carte-participants-helloasso",
+  "version": 2,
+  "title": "Les Foulées imaginaires (parité)",
+  "generatedAt": "2026-12-10",
+  "venue": {
+   "name": "Champ de Mars, Valence",
+   "lng": 4.8887,
+   "lat": 44.9305
+  },
+  "totals": {
+   "participants": 19,
+   "located": 16,
+   "unresolved": 3,
+   "excluded": {
+    "attente": 1,
+    "annule": 1
+   }
+  },
+  "communes": [
+   {
+    "id": "26362",
+    "nom": "Valence",
+    "dept": "26",
+    "insee": "26362",
+    "epci": "200000001",
+    "lng": 4.9123,
+    "lat": 44.9235,
+    "count": 3
+   },
+   {
+    "id": "cp:26120",
+    "nom": "Secteur 26120",
+    "dept": "26",
+    "insee": [
+     "26064",
+     "26197",
+     "26170",
+     "26206",
+     "26359"
+    ],
+    "epci": "200000001",
+    "lng": 4.9924,
+    "lat": 44.8936,
+    "count": 2,
+    "communes": [
+     "Chabeuil",
+     "Montélier",
+     "Malissard",
+     "Montmeyran",
+     "Upie"
+    ]
+   },
+   {
+    "id": "26064",
+    "nom": "Chabeuil",
+    "dept": "26",
+    "insee": "26064",
+    "epci": "200000001",
+    "lng": 5.0038,
+    "lat": 44.9088,
+    "count": 1
+   },
+   {
+    "id": "26124",
+    "nom": "Étoile-sur-Rhône",
+    "dept": "26",
+    "insee": "26124",
+    "epci": "200000001",
+    "lng": 4.89,
+    "lat": 44.84,
+    "count": 1
+   },
+   {
+    "id": "26131",
+    "nom": "Eurre",
+    "dept": "26",
+    "insee": "26131",
+    "epci": "200000002",
+    "lng": 4.99,
+    "lat": 44.76,
+    "count": 1
+   },
+   {
+    "id": "07102",
+    "nom": "Guilherand-Granges",
+    "dept": "07",
+    "insee": "07102",
+    "epci": "200000003",
+    "lng": 4.87,
+    "lat": 44.93,
+    "count": 1
+   },
+   {
+    "id": "85113",
+    "nom": "L'Île-d'Yeu",
+    "dept": "85",
+    "insee": "85113",
+    "epci": "",
+    "lng": -2.35,
+    "lat": 46.71,
+    "count": 1
+   },
+   {
+    "id": "26170",
+    "nom": "Malissard",
+    "dept": "26",
+    "insee": "26170",
+    "epci": "200000001",
+    "lng": 4.9584,
+    "lat": 44.9001,
+    "count": 1
+   },
+   {
+    "id": "86194",
+    "nom": "Poitiers",
+    "dept": "86",
+    "insee": "86194",
+    "epci": "200000004",
+    "lng": 0.3584,
+    "lat": 46.5841,
+    "count": 1
+   },
+   {
+    "id": "26333",
+    "nom": "Saint-Vallier",
+    "dept": "26",
+    "insee": "26333",
+    "epci": "200000002",
+    "lng": 4.82,
+    "lat": 45.18,
+    "count": 1
+   },
+   {
+    "id": "cp:07300",
+    "nom": "Secteur 07300",
+    "dept": "07",
+    "insee": [
+     "07324",
+     "07262",
+     "07152"
+    ],
+    "epci": "200000003",
+    "lng": 4.8265,
+    "lat": 45.0692,
+    "count": 1,
+    "communes": [
+     "Tournon-sur-Rhône",
+     "Saint-Jean-de-Muzols",
+     "Mauves"
+    ]
+   },
+   {
+    "id": "07324",
+    "nom": "Tournon-sur-Rhône",
+    "dept": "07",
+    "insee": "07324",
+    "epci": "200000003",
+    "lng": 4.83,
+    "lat": 45.07,
+    "count": 1
+   },
+   {
+    "id": "26359",
+    "nom": "Upie",
+    "dept": "26",
+    "insee": "26359",
+    "epci": "200000002",
+    "lng": 4.98,
+    "lat": 44.8,
+    "count": 1
+   }
+  ],
+  "departements": [
+   {
+    "code": "26",
+    "nom": "Drôme",
+    "count": 11
+   },
+   {
+    "code": "07",
+    "nom": "Ardèche",
+    "count": 3
+   },
+   {
+    "code": "85",
+    "nom": "Vendée",
+    "count": 1
+   },
+   {
+    "code": "86",
+    "nom": "Vienne",
+    "count": 1
+   }
+  ],
+  "epcis": [
+   {
+    "code": "200000001",
+    "nom": "Agglomération exemple",
+    "count": 8
+   },
+   {
+    "code": "200000002",
+    "nom": "Communauté de communes des Collines (exemple)",
+    "count": 3
+   },
+   {
+    "code": "200000003",
+    "nom": "Communauté de communes de la Rive (exemple)",
+    "count": 3
+   },
+   {
+    "code": "200000004",
+    "nom": "Communauté urbaine exemple",
+    "count": 1
+   }
+  ]
+ }
+}
