@@ -1,7 +1,9 @@
 /* Carte des participants — styles
    Une seule famille (Archivo), dont on joue la largeur : chiffres étroits et
    serrés comme sur un dossard, texte courant en largeur normale.
-   Couleurs : bleu canard pour les participants, jaune signal pour le lieu. */
+   Couleurs : bleu canard pour les participants (5 teintes, de la plus pâle à la
+   plus foncée), jaune signal pour le lieu, sable hachuré pour les secteurs.
+   Les chiffres posés sur les aplats gardent un contraste d'au moins 4,5:1. */
 
 @font-face {
   font-family: Archivo;
@@ -34,6 +36,14 @@
   --danger: #a3261b;
   --shadow: 0 1px 2px rgb(21 32 43 / 0.08), 0 6px 20px rgb(21 32 43 / 0.08);
   --panel-w: 400px;
+  /* aplats : teinte et couleur du chiffre posé dessus */
+  --c1: #bfe0dd; --c1-ink: #15202b;
+  --c2: #84c0bc; --c2-ink: #15202b;
+  --c3: #4a9b9d; --c3-ink: #15202b;
+  --c4: #176a71; --c4-ink: #ffffff;
+  --c5: #0a3f46; --c5-ink: #ffffff;
+  --sector-fill: #ede8da;
+  --sector-line: #b3a888;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -50,6 +60,13 @@
     --signal: #f5c542;
     --danger: #ff9a8a;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.35);
+    --c1: #173b3f; --c1-ink: #e5ebee;
+    --c2: #1d5c61; --c2-ink: #e5ebee;
+    --c3: #2a8187; --c3-ink: #e5ebee;
+    --c4: #4fc2c9; --c4-ink: #062226;
+    --c5: #a8e7ea; --c5-ink: #062226;
+    --sector-fill: #2e2b24;
+    --sector-line: #807559;
     color-scheme: dark;
   }
 }
@@ -66,6 +83,13 @@
   --signal: #f5c542;
   --danger: #ff9a8a;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.35);
+  --c1: #173b3f; --c1-ink: #e5ebee;
+  --c2: #1d5c61; --c2-ink: #e5ebee;
+  --c3: #2a8187; --c3-ink: #e5ebee;
+  --c4: #4fc2c9; --c4-ink: #062226;
+  --c5: #a8e7ea; --c5-ink: #062226;
+  --sector-fill: #2e2b24;
+  --sector-line: #807559;
   color-scheme: dark;
 }
 
@@ -221,6 +245,7 @@ b, strong { font-weight: 650; }
 }
 .privacy__title { margin: 0 0 4px; font-size: 0.95rem; font-weight: 700; }
 .privacy p { margin: 0; color: var(--muted); }
+.privacy p + p { margin-top: 6px; }
 .privacy b { color: var(--ink); }
 
 .alert {
@@ -229,7 +254,9 @@ b, strong { font-weight: 650; }
   padding: 10px 14px;
   border-radius: 0 8px 8px 0;
   font-size: 0.92rem;
+  text-wrap: pretty;
 }
+.alert p { margin: 10px 0 0; }
 
 /* ---------------------------------------------------------------- progression */
 
@@ -378,7 +405,7 @@ b, strong { font-weight: 650; }
 .legend {
   position: absolute;
   left: 12px;
-  bottom: 12px;
+  top: 12px; /* en haut : les crédits de la carte restent lisibles en bas */
   z-index: 2;
   max-width: min(260px, calc(100% - 24px));
   padding: 10px 12px;
@@ -390,13 +417,25 @@ b, strong { font-weight: 650; }
   line-height: 1.35;
 }
 .legend__title { margin: 0 0 6px; font-weight: 650; }
-.legend__sizes { display: block; overflow: visible; }
-.legend__sizes circle { fill: var(--accent); fill-opacity: 0.55; stroke: var(--ink); stroke-width: 1; }
-.legend__sizes polyline { fill: none; stroke: var(--ink); stroke-width: 1; }
-.legend__sizes text { fill: var(--ink); font: 500 11px Archivo, sans-serif; }
-.legend__item { display: flex; gap: 8px; align-items: center; margin: 6px 0 0; color: var(--muted); }
+.legend__classes { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font-variant-numeric: tabular-nums; }
+.legend__classes li { display: flex; align-items: center; gap: 8px; }
+.legend__swatch { flex: none; width: 20px; height: 12px; border-radius: 2px; opacity: 0.88; }
+.legend__item { display: flex; gap: 8px; align-items: center; margin: 8px 0 0; color: var(--muted); }
+.legend__hint { margin: 8px 0 0; color: var(--muted); }
+.legend__warn { margin: 8px 0 0; }
+.legend__loading { margin: 8px 0 0; color: var(--muted); display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
+.legend__loading progress {
+  width: 100%; height: 4px; appearance: none; border: 0; border-radius: 2px; background: var(--rule); overflow: hidden;
+}
+.legend__loading progress::-webkit-progress-bar { background: var(--rule); }
+.legend__loading progress::-webkit-progress-value { background: var(--accent); }
+.legend__loading progress::-moz-progress-bar { background: var(--accent); }
 .swatch { flex: none; width: 14px; height: 14px; border-radius: 50%; }
-.swatch--sector { background: color-mix(in srgb, var(--accent) 32%, transparent); border: 1.8px solid var(--accent); }
+.swatch--sector {
+  width: 20px; height: 12px; border-radius: 2px;
+  background: repeating-linear-gradient(135deg, var(--sector-line) 0 1.2px, var(--sector-fill) 1.2px 4.2px);
+  outline: 1px dashed var(--sector-line); outline-offset: -1px;
+}
 .swatch--venue { width: 12px; height: 17px; border-radius: 0; overflow: visible; }
 .swatch--venue path { fill: var(--signal); stroke: var(--ink); stroke-width: 2.5; }
 .swatch--venue circle { fill: var(--ink); }
@@ -434,6 +473,8 @@ kbd { font: inherit; font-weight: 700; }
 }
 
 /* MapLibre : infobulles, contrôles et crédits aux couleurs de la page */
+/* L'infobulle suit le pointeur : elle ne doit jamais l'intercepter. */
+.popup { pointer-events: none; }
 .popup .maplibregl-popup-content {
   background: var(--surface);
   color: var(--ink);
@@ -448,7 +489,8 @@ kbd { font: inherit; font-weight: 700; }
 .popup .maplibregl-popup-content strong { font-size: 1rem; font-weight: 700; }
 .popup .maplibregl-popup-content span { color: var(--muted); }
 .popup .maplibregl-popup-content span:nth-of-type(1) { color: var(--ink); }
-.popup__hint { font-size: 0.8rem; }
+.popup .maplibregl-popup-content .popup__sector { color: var(--ink); }
+.popup .maplibregl-popup-content .popup__hint { font-size: 0.8rem; color: var(--muted); }
 .popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
 .popup.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
 .popup.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip { border-top-color: var(--surface); }
@@ -516,7 +558,10 @@ kbd { font: inherit; font-weight: 700; }
     font-size: 0.8rem;
   }
   .legend__title { width: 100%; margin: 0; }
-  .legend__item { margin: 0; }
+  .legend__classes { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .legend__classes li { gap: 6px; }
+  .legend__item, .legend__hint, .legend__warn { margin: 0; }
+  .legend__loading { width: 100%; margin: 0; }
   .map-hint { max-width: calc(100% - 70px); top: 8px; }
 }
 

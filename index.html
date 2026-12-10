@@ -9,7 +9,7 @@
 <meta property="og:title" content="Carte des participants HelloAsso">
 <meta property="og:description" content="Dépose l'export HelloAsso de ton événement, vois d'où viennent tes participants.">
 <meta property="og:image" content="https://juulieen.github.io/carte-participants-helloasso/docs/apercu.png">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='11' cy='19' r='8' fill='%230b6b74'/%3E%3Ccircle cx='23' cy='10' r='5' fill='%230b6b74' opacity='.7'/%3E%3Ccircle cx='24' cy='24' r='3' fill='%23f0b400'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 6l11-3 4 9-6 7z' fill='%2384c0bc'/%3E%3Cpath d='M14 3l15 4-3 12-8-7z' fill='%23176a71'/%3E%3Cpath d='M12 19l6-7 8 7-6 10-11-2z' fill='%234a9b9d'/%3E%3Cpath d='M3 6l9 13-3 8-6-6z' fill='%23bfe0dd'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css" integrity="sha384-uTttxo/aOKbdE5RlD/SPzSDoDmNvGlUYPjONi2MN/b7c9HPSvW07OIuyP7uL6jxK" crossorigin="anonymous">
 <link rel="stylesheet" href="style.css">
@@ -49,12 +49,13 @@
           <li>Clique sur <b>Exporter</b>, en Excel ou en CSV.</li>
           <li>Dépose le fichier téléchargé ici, sans le modifier.</li>
         </ol>
-        <p class="fine">La carte a besoin d'un code postal ou d'une ville par participant. Si ton formulaire ne les demande pas, ajoute un champ «&nbsp;Code postal&nbsp;» pour les prochaines inscriptions.</p>
+        <p class="fine">La carte a besoin d'un code postal ou d'une ville par participant (un champ «&nbsp;Code postal&nbsp;», «&nbsp;Ville&nbsp;» ou «&nbsp;Ville/Code postal&nbsp;», à défaut l'adresse du payeur). Si ton formulaire ne les demande pas, ajoute un champ «&nbsp;Code postal&nbsp;» pour les prochaines inscriptions.</p>
       </details>
 
       <div class="privacy">
         <h3 class="privacy__title">Ce qui sort de ton ordinateur</h3>
-        <p>Le fichier reste dans ce navigateur&nbsp;: il n'est envoyé nulle part. Seuls les <b>codes postaux</b> et les <b>noms de commune</b> partent vers l'<a href="https://geo.api.gouv.fr/" rel="noopener">API Géo de l'État</a> pour placer les communes. Les noms, e-mails, adresses et dates de naissance ne quittent pas la page.</p>
+        <p>Le fichier reste dans ce navigateur&nbsp;: il n'est envoyé nulle part. Seuls les <b>codes postaux</b> et les <b>noms de commune</b> partent vers l'<a href="https://geo.api.gouv.fr/" rel="noopener">API Géo de l'État</a> pour trouver les communes et dessiner leurs contours. Les noms, e-mails, adresses et dates de naissance ne quittent pas la page.</p>
+        <p>La carte teinte des départements, des intercommunalités et des communes&nbsp;: jamais un point par participant, la commune est l'unité la plus fine.</p>
       </div>
     </section>
 
@@ -78,7 +79,7 @@
 
       <section class="block" aria-labelledby="lieu-titre">
         <h2 class="block__title" id="lieu-titre">Lieu de l'événement</h2>
-        <p class="block__hint" id="lieu-actuel">Facultatif&nbsp;: place-le pour tracer les liens et connaître les distances.</p>
+        <p class="block__hint" id="lieu-actuel">Facultatif&nbsp;: place-le pour connaître les distances.</p>
         <form class="venue" id="lieu-form" role="search">
           <label class="visually-hidden" for="lieu-recherche">Adresse ou commune du lieu</label>
           <input type="search" id="lieu-recherche" placeholder="Adresse ou commune" autocomplete="off">
@@ -89,7 +90,6 @@
           <button type="button" class="btn btn--quiet" id="lieu-pointer" aria-pressed="false">Pointer sur la carte</button>
           <button type="button" class="btn btn--quiet" id="lieu-retirer" hidden>Retirer le lieu</button>
         </div>
-        <label class="check" id="arcs-option" hidden><input type="checkbox" id="arcs" checked> Tracer les liens vers le lieu</label>
       </section>
 
       <section class="block" aria-labelledby="communes-titre">
@@ -115,7 +115,7 @@
           <button type="button" class="btn btn--primary" id="export-png">Image de la carte (PNG)</button>
           <button type="button" class="btn" id="export-json">Carte partageable (JSON)</button>
         </div>
-        <p class="fine">Le JSON ne contient que les communes et leurs effectifs. Recharge-le ici pour retrouver la carte sans le fichier d'origine. Une commune avec un seul participant peut suffire à reconnaître quelqu'un dans un petit village&nbsp;: garde-le en tête avant de publier.</p>
+        <p class="fine">Le JSON ne contient que les communes (codes INSEE et intercommunalités compris) et leurs effectifs. Recharge-le ici pour retrouver la carte sans le fichier d'origine. Une commune avec un seul participant peut suffire à reconnaître quelqu'un dans un petit village&nbsp;: garde-le en tête avant de publier.</p>
         <button type="button" class="btn btn--quiet btn--wide" id="recommencer">Charger un autre fichier</button>
       </section>
     </section>
@@ -127,7 +127,7 @@
   </aside>
 
   <main class="stage" id="scene">
-    <div class="map" id="carte" role="region" aria-label="Carte des communes des participants"></div>
+    <div class="map" id="carte" role="region" aria-label="Carte des participants par département, intercommunalité ou commune"></div>
     <div class="legend" id="legende" hidden></div>
     <p class="map-hint" id="consigne-carte" hidden>Clique sur la carte pour placer le lieu. <kbd>Échap</kbd> pour annuler.</p>
     <div class="drop-overlay" id="depot-global" hidden><p>Dépose le fichier pour l'ouvrir</p></div>
@@ -148,6 +148,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js" integrity="sha384-nXMl9YiLoSG5KBPTFgvxVuIqQQcqIvo0bFrvoEaGJC6r7IibIzF1S36Zbf/sKBtL" crossorigin="anonymous"></script>
 <script src="js/resolve.js"></script>
+<script src="data/departements.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

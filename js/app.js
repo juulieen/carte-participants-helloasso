@@ -1,6 +1,11 @@
 /*
  * Carte des participants — interface : fichier, carte, classements, exports.
  * La logique de lecture et de résolution est dans resolve.js (testée sous Node).
+ *
+ * La carte ne montre que des aplats : chaque territoire est teinté selon son
+ * nombre de participants. Le niveau dépend du zoom (départements, puis
+ * intercommunalités, puis communes) ; la commune est l'unité la plus fine,
+ * aucun participant n'est jamais dessiné comme un point.
  */
 (function () {
   'use strict';
@@ -21,7 +26,6 @@
   const CUSTOM_STYLE = httpUrl(params.get('style'));
   const GEO_API = 'https://geo.api.gouv.fr';
   const GEOCODER = 'https://data.geopf.fr/geocodage';
-  const FIELDS = 'nom,code,centre,codeDepartement,population';
   const FRANCE = [[-5.3, 41.3], [9.7, 51.2]];
   const DEMO = {
     file: 'demo/participants-demo.csv',
@@ -48,6 +52,18 @@
     'CooperativeGesturesHandler.MacHelpText': '⌘ + molette pour zoomer sur la carte',
     'CooperativeGesturesHandler.MobileHelpText': 'Deux doigts pour déplacer la carte',
   };
+
+  // Niveaux de la carte. On passe des départements aux intercommunalités vers
+  // l'échelle d'une région, puis aux communes vers celle d'un département.
+  const Z_EPCI = 6.5;
+  const Z_COMMUNE = 8.5;
+  const LEVELS = {
+    dept: { title: 'par département', one: 'département', next: 'ses intercommunalités' },
+    epci: { title: 'par intercommunalité', one: 'intercommunalité', next: 'ses communes' },
+    commune: { title: 'par commune', one: 'commune' },
+  };
+  const FILL_OPACITY = 0.88;
+  const CONTOUR_LANES = 8; // requêtes de contours en parallèle
 
   /* ------------------------------------------------------------ état */
 
@@ -77,17 +93,21 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = n => Math.round(n).toLocaleString('fr-FR');
   const plural = (n, one, many) => (n > 1 ? many : one);
+  const participants = n => `${fmt(n)} ${plural(n, 'participant', 'participants')}`;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const slug = s => R.norm(s).replace(/ /g, '-').slice(0, 60) || 'carte-participants';
   const deptLabel = code => (R.DEPARTEMENTS[code] ? R.DEPARTEMENTS[code] + ' (' + code + ')' : code ? 'Département ' + code : 'Département inconnu');
   const animate = () => (motion.matches ? 0 : 900);
+  const isSector = R.isSector;
+  const sectorCp = c => c.id.replace(/^cp:/, '');
 
   async function getJSON(url, opts) {
     const tries = (opts && opts.tries) || 3;
+    const timeout = (opts && opts.timeout) || 12000;
     let last = null;
     for (let i = 0; i < tries; i++) {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
+      const timer = setTimeout(() => ctrl.abort(), timeout);
       try {
         const res = await fetch(url, { signal: ctrl.signal });
         if (res.ok) return await res.json();
@@ -104,8 +124,8 @@
   }
 
   const geoApi = {
-    postcode: cp => getJSON(`${GEO_API}/communes?codePostal=${encodeURIComponent(cp)}&fields=${FIELDS}&format=json`),
-    name: n => getJSON(`${GEO_API}/communes?nom=${encodeURIComponent(n)}&fields=${FIELDS}&boost=population&limit=20&format=json`),
+    postcode: cp => getJSON(`${GEO_API}/communes?codePostal=${encodeURIComponent(cp)}&fields=${R.GEO_FIELDS}&format=json`),
+    name: n => getJSON(`${GEO_API}/communes?nom=${encodeURIComponent(n)}&fields=${R.GEO_FIELDS}&boost=population&limit=20&format=json`),
   };
 
   function loadScript(src) {
@@ -128,10 +148,23 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
-  function showAlert(message) {
+  /** Message en tête du panneau, avec au besoin un bouton d'action. */
+  function showAlert(message, action) {
     const el = $('alerte');
     el.textContent = message;
+    if (action) {
+      const p = document.createElement('p');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      btn.textContent = action.label;
+      btn.addEventListener('click', action.run);
+      p.appendChild(btn);
+      el.appendChild(p);
+    }
     el.hidden = false;
+    $('panneau').scrollTo({ top: 0 });
+    if (narrow.matches) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 12 });
   }
   function hideAlert() { $('alerte').hidden = true; }
 
@@ -154,6 +187,7 @@
   }
 
   function restyleMap() {
+    renderLegend();
     if (!map) return;
     if (CUSTOM_STYLE) { installLayers(); return; }
     map.setStyle(styleUrl(), { diff: false });
@@ -162,32 +196,362 @@
   function palette() {
     const cs = getComputedStyle(document.documentElement);
     const v = name => cs.getPropertyValue(name).trim();
-    return { paper: v('--paper'), surface: v('--surface'), ink: v('--ink'), muted: v('--muted'), accent: v('--accent'), accentInk: v('--accent-ink'), signal: v('--signal') };
+    return {
+      paper: v('--paper'), surface: v('--surface'), ink: v('--ink'), muted: v('--muted'), rule: v('--rule-strong'),
+      accent: v('--accent'), signal: v('--signal'),
+      fills: [1, 2, 3, 4, 5].map(i => v('--c' + i)),
+      inks: [1, 2, 3, 4, 5].map(i => v('--c' + i + '-ink')),
+      sectorFill: v('--sector-fill'), sectorLine: v('--sector-line'),
+    };
   }
+
+  /* ------------------------------------------------------------ contours */
+
+  // Départements : fichier servi avec la page. Intercommunalités et communes :
+  // demandés à l'API Géo, seulement ceux qui servent, et gardés pour la session.
+  const contours = {
+    dept: new Map(),          // code → { nom, geometry, label, box }
+    epci: new Map(),          // code EPCI → idem
+    commune: new Map(),       // code INSEE → idem + epci, population
+    postcode: new Map(),      // code postal → codes INSEE de ses communes (secteurs)
+    failed: new Set(),        // 'epci:…', 'commune:…', 'cp:…'
+  };
+
+  function contourInfo(geometry, props) {
+    return { ...props, geometry, label: R.labelPoint(geometry), box: R.bbox(geometry) };
+  }
+
+  for (const f of (window.ContoursDepartements || EMPTY).features) {
+    contours.dept.set(f.properties.code, { nom: f.properties.nom, geometry: f.geometry, label: null, box: null });
+  }
+  function deptContour(code) {
+    const d = contours.dept.get(code);
+    if (d && !d.label) { d.label = R.labelPoint(d.geometry); d.box = R.bbox(d.geometry); }
+    return d;
+  }
+
+  // Une « génération » par jeu de données : recharger un fichier repart de zéro sans
+  // refaire les requêtes déjà en vol (elles finissent et remplissent le cache).
+  const loading = { gen: 0, queue: [], keys: new Set(), inflight: new Map(), active: 0, done: 0, total: 0 };
+
+  /** Codes INSEE des communes d'un secteur : ceux du JSON, sinon ceux de son code postal. */
+  function sectorCodes(c) {
+    if (Array.isArray(c.insee) && c.insee.length) return c.insee;
+    return contours.postcode.get(sectorCp(c)) || [];
+  }
+
+  /** Lance le chargement de ce qui manque pour la carte en cours : EPCI, secteurs, communes. */
+  function planContours() {
+    loading.gen++;
+    loading.queue = [];
+    loading.keys = new Set();
+    loading.done = 0;
+    loading.total = 0;
+    const s = state.summary;
+    if (!s) { renderLegend(); return; }
+    inferEpcis();
+    for (const e of R.epcis(s.communes)) needEpci(e.code);
+    for (const c of s.communes) if (c.epci === '' && !isSector(c) && c.insee) needCommune(c.insee);
+    for (const c of s.communes) if (isSector(c)) needSector(c);
+    for (const c of s.communes) if (!isSector(c) && c.insee) needCommune(c.insee);
+    pump();
+    renderLegend();
+  }
+
+  function enqueue(task) {
+    const key = task.kind + ':' + task.code;
+    if (loading.keys.has(key) || contours.failed.has(key)) return;
+    loading.keys.add(key);
+    loading.total++;
+    const gen = loading.gen;
+    const running = loading.inflight.get(key);
+    if (running) running.then(() => settle(task, gen));
+    else loading.queue.push({ ...task, gen });
+  }
+
+  function settle(task, gen) {
+    if (gen !== loading.gen) return;
+    loading.done++;
+    afterTask(task);
+    pump();
+    scheduleRefresh();
+  }
+  function needEpci(code) { if (code && !contours.epci.has(code)) enqueue({ kind: 'epci', code }); }
+  function needCommune(code) { if (code && !contours.commune.has(code)) enqueue({ kind: 'commune', code }); }
+  function needSector(c) {
+    const codes = sectorCodes(c);
+    if (codes.length && codes.every(code => contours.commune.has(code))) return;
+    if (contours.postcode.has(sectorCp(c))) { codes.forEach(needCommune); return; }
+    enqueue({ kind: 'cp', code: sectorCp(c) });
+  }
+
+  function pump() {
+    while (loading.active < CONTOUR_LANES && loading.queue.length) {
+      const task = loading.queue.shift();
+      const key = task.kind + ':' + task.code;
+      const run = fetchContour(task);
+      loading.inflight.set(key, run);
+      run.then(() => { loading.inflight.delete(key); settle(task, task.gen); });
+    }
+  }
+
+  async function fetchContour(task) {
+    loading.active++;
+    try {
+      if (task.kind === 'epci') {
+        const f = await getJSON(`${GEO_API}/epcis/${encodeURIComponent(task.code)}?format=geojson&geometry=contour`, { timeout: 30000, tries: 2 });
+        contours.epci.set(task.code, contourInfo(f.geometry, { nom: f.properties.nom || '' }));
+      } else if (task.kind === 'commune') {
+        const f = await getJSON(`${GEO_API}/communes/${encodeURIComponent(task.code)}?format=geojson&geometry=contour&fields=nom,code,codeEpci`, { timeout: 30000, tries: 2 });
+        storeCommune(f);
+      } else {
+        const fc = await getJSON(`${GEO_API}/communes?codePostal=${encodeURIComponent(task.code)}&format=geojson&geometry=contour&fields=nom,code,codeEpci,population`, { timeout: 30000, tries: 2 });
+        const feats = (fc.features || []).filter(f => f.geometry);
+        feats.forEach(storeCommune);
+        contours.postcode.set(task.code, feats.map(f => f.properties.code));
+      }
+    } catch (e) {
+      console.warn('[contours]', task.kind, task.code, e && e.message);
+      contours.failed.add(task.kind + ':' + task.code);
+    } finally {
+      loading.active--;
+    }
+  }
+
+  function storeCommune(f) {
+    const p = f.properties || {};
+    if (!f.geometry || !p.code) return;
+    const known = contours.commune.get(p.code);
+    if (known) { if (!known.population && p.population) known.population = p.population; return; }
+    contours.commune.set(p.code, contourInfo(f.geometry, { nom: p.nom || '', epci: p.codeEpci || '', population: p.population || 0 }));
+  }
+
+  function afterTask(task) {
+    const s = state.summary;
+    if (!s) return;
+    if (task.kind === 'cp') {
+      // Un code du JSON absent de la réponse (commune fusionnée depuis…) : on le demande seul.
+      for (const c of s.communes) if (isSector(c) && sectorCp(c) === task.code) sectorCodes(c).forEach(needCommune);
+    }
+    inferEpcis();
+  }
+
+  /**
+   * Les cartes de version 1 n'ont ni l'EPCI des communes ni les codes des secteurs :
+   * on les lit dans les contours, avec la même règle que resolve.js pour les secteurs.
+   */
+  function inferEpcis() {
+    const s = state.summary;
+    if (!s) return;
+    for (const c of s.communes) {
+      if (c.epci != null) continue;
+      if (isSector(c)) {
+        const cp = sectorCp(c);
+        if (!contours.postcode.has(cp)) { if (contours.failed.has('cp:' + cp)) c.epci = ''; continue; }
+        const totals = {};
+        for (const code of sectorCodes(c)) {
+          const k = contours.commune.get(code);
+          if (k && k.epci) totals[k.epci] = (totals[k.epci] || 0) + Math.max(k.population, 1);
+        }
+        c.epci = R.topKey(totals) || '';
+      } else {
+        const k = contours.commune.get(c.insee);
+        if (k) c.epci = k.epci;
+        else if (!c.insee || contours.failed.has('commune:' + c.insee)) c.epci = '';
+        else continue;
+      }
+      needEpci(c.epci);
+    }
+  }
+
+  function retryContours() {
+    contours.failed.clear();
+    planContours();
+  }
+
+  /* ------------------------------------------------------------ territoires et classes */
+
+  // Ce que la carte montre, recalculé à chaque changement de données ou de contours.
+  const view = {
+    territories: new Map(),            // 'dept:26', 'epci:200068781', 'commune:26362' → infobulle, emprise…
+    classes: { dept: null, epci: null, commune: null }, // { breaks, labels, max }
+    status: { epci: { ready: true }, commune: { ready: true } },
+  };
+
+  function classesFor(counts) {
+    if (!counts.length) return null;
+    const breaks = R.classBreaks(counts);
+    const max = Math.max(...counts);
+    return { breaks, labels: R.classLabels(breaks, max), max };
+  }
+  function shade(count, classes) {
+    if (!classes || !count) return -1;
+    return R.shadeOf(R.classOf(count, classes.breaks), classes.breaks.length);
+  }
+
+  /** Les sources GeoJSON de la carte et la table des territoires pour les infobulles. */
+  function buildView() {
+    const s = state.summary;
+    const T = new Map();
+    const out = { dept: [], epci: [], commune: [], sector: [], labels: { dept: [], epci: [], commune: [] } };
+    view.territories = T;
+    if (!s) {
+      view.classes = { dept: null, epci: null, commune: null };
+      view.status = { epci: { ready: true, done: 0, total: 0 }, commune: { ready: true, done: 0, total: 0 } };
+      out.dept = [...contours.dept.entries()].map(([code, d]) => feature(d.geometry, { id: 'dept:' + code, count: 0, shade: -1 }));
+      return out;
+    }
+    const total = s.located || 1;
+    const pct = n => Math.round((100 * n) / total);
+
+    // Départements
+    const depts = R.departements(s.communes);
+    const deptClasses = classesFor(depts.map(d => d.count));
+    const deptCount = new Map(depts.map(d => [d.code, d.count]));
+    for (const [code, d] of contours.dept) {
+      const count = deptCount.get(code) || 0;
+      const id = 'dept:' + code;
+      out.dept.push(feature(d.geometry, { id, count, shade: shade(count, deptClasses) }));
+      if (!count) continue;
+      const dc = deptContour(code);
+      T.set(id, { id, level: 'dept', nom: deptLabel(code), count, pct: pct(count), box: dc.box, label: dc.label });
+      out.labels.dept.push(labelFeature(dc.label, count, shade(count, deptClasses)));
+    }
+    for (const d of depts) {
+      if (!contours.dept.has(d.code)) T.set('dept:' + d.code, { id: 'dept:' + d.code, level: 'dept', nom: deptLabel(d.code), count: d.count, pct: pct(d.count), box: pointsBox(s.communes.filter(c => c.dept === d.code)) });
+    }
+
+    // Intercommunalités (et communes sans intercommunalité, montrées seules)
+    const epciList = R.epcis(s.communes).map(e => ({ id: 'epci:' + e.code, code: e.code, nom: e.nom, count: e.count, contour: contours.epci.get(e.code), failed: contours.failed.has('epci:' + e.code), communes: 0, inSectors: 0 }));
+    const epciById = new Map(epciList.map(e => [e.code, e]));
+    let epciUnknown = 0;
+    for (const c of s.communes) {
+      if (c.epci == null) { epciUnknown++; continue; }
+      const e = epciById.get(c.epci);
+      if (e) { if (isSector(c)) e.inSectors += c.count; else e.communes++; }
+      if (c.epci === '' && !isSector(c)) {
+        epciList.push({ id: 'epci:com:' + c.insee, nom: c.nom, alone: true, count: c.count, contour: contours.commune.get(c.insee), failed: contours.failed.has('commune:' + c.insee), communes: 1, inSectors: 0 });
+      }
+    }
+    const epciClasses = classesFor(epciList.map(e => e.count));
+    for (const e of epciList) {
+      const sh = shade(e.count, epciClasses);
+      const nom = e.nom || (e.contour && e.contour.nom) || 'Intercommunalité ' + e.code;
+      T.set(e.id, { id: e.id, level: 'epci', nom, alone: !!e.alone, count: e.count, pct: pct(e.count), communes: e.communes, inSectors: e.inSectors, box: e.contour && e.contour.box, label: e.contour && e.contour.label });
+      if (!e.contour) continue;
+      out.epci.push(feature(e.contour.geometry, { id: e.id, count: e.count, shade: sh }));
+      out.labels.epci.push(labelFeature(e.contour.label, e.count, sh));
+    }
+
+    // Communes, et communes des secteurs (teinte pâle, sans chiffre)
+    const own = s.communes.filter(c => !isSector(c) && c.insee);
+    const comClasses = classesFor(own.map(c => c.count));
+    const sectorsOf = new Map();
+    for (const c of s.communes) {
+      if (!isSector(c)) continue;
+      for (const code of sectorCodes(c)) {
+        if (!sectorsOf.has(code)) sectorsOf.set(code, []);
+        sectorsOf.get(code).push(c);
+      }
+    }
+    let comPending = 0, comFailed = 0, comDone = 0;
+    const seen = new Set();
+    for (const c of own) {
+      const k = contours.commune.get(c.insee);
+      const id = 'commune:' + c.insee;
+      seen.add(c.insee);
+      if (k) comDone++; else if (contours.failed.has('commune:' + c.insee)) comFailed++; else comPending++;
+      const sh = shade(c.count, comClasses);
+      T.set(id, { id, level: 'commune', place: c, nom: c.nom, count: c.count, pct: pct(c.count), dept: c.dept, sectors: sectorsOf.get(c.insee) || [], box: k && k.box, label: k ? k.label : [c.lng, c.lat] });
+      if (!k) continue;
+      out.commune.push(feature(k.geometry, { id, count: c.count, shade: sh }));
+      out.labels.commune.push(labelFeature(k.label, c.count, sh));
+    }
+    for (const c of s.communes) {
+      if (!isSector(c)) continue;
+      const codes = sectorCodes(c);
+      const cp = sectorCp(c);
+      if (!codes.length) {
+        if (contours.failed.has('cp:' + cp)) comFailed++; else comPending++;
+        continue;
+      }
+      for (const code of codes) {
+        const k = contours.commune.get(code);
+        if (k) comDone++;
+        else if (contours.failed.has('commune:' + code) || (contours.failed.has('cp:' + cp) && !contours.postcode.has(cp))) comFailed++;
+        else comPending++;
+        if (seen.has(code)) continue; // la commune a ses propres participants : son infobulle cite le secteur
+        seen.add(code);
+        const id = 'commune:' + code;
+        T.set(id, { id, level: 'commune', nom: k ? k.nom : '', count: 0, sectors: sectorsOf.get(code) || [], box: k && k.box, label: k && k.label });
+        if (k) out.sector.push(feature(k.geometry, { id }));
+      }
+    }
+
+    let epciPending = epciUnknown, epciFailed = 0;
+    for (const e of epciList) if (!e.contour) { if (e.failed) epciFailed++; else epciPending++; }
+    view.classes = { dept: deptClasses, epci: epciClasses, commune: comClasses };
+    view.status = {
+      epci: { ready: epciPending === 0, done: epciList.filter(e => e.contour).length, total: epciList.length + epciUnknown, failed: epciFailed },
+      commune: { ready: comPending === 0, done: comDone, total: comDone + comPending + comFailed, failed: comFailed },
+    };
+    return out;
+  }
+
+  function feature(geometry, properties) { return { type: 'Feature', geometry, properties }; }
+  function labelFeature(point, count, sh) {
+    return point ? feature({ type: 'Point', coordinates: point }, { n: count, shade: sh, label: fmt(count) }) : null;
+  }
+  const collection = features => ({ type: 'FeatureCollection', features: features.filter(Boolean) });
+
+  function pointsBox(list) {
+    if (!list.length) return null;
+    const xs = list.map(c => c.lng), ys = list.map(c => c.lat);
+    return [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]];
+  }
+
+  /** Plages de zoom de chaque niveau : un niveau dont les contours manquent encore laisse la place au précédent. */
+  function levelRanges() {
+    const e = view.status.epci.ready, k = view.status.commune.ready;
+    return {
+      dept: [0, e ? Z_EPCI : k ? Z_COMMUNE : 24],
+      epci: e ? [Z_EPCI, k ? Z_COMMUNE : 24] : null,
+      commune: k ? [Z_COMMUNE, 24] : null,
+    };
+  }
+  function levelAt(zoom) {
+    const r = levelRanges();
+    for (const key of ['commune', 'epci', 'dept']) if (r[key] && zoom >= r[key][0]) return key;
+    return 'dept';
+  }
+  function wantedLevelAt(zoom) { return zoom >= Z_COMMUNE ? 'commune' : zoom >= Z_EPCI ? 'epci' : 'dept'; }
 
   /* ------------------------------------------------------------ carte */
 
   let map = null;
-
-  // Rayon des bulles : surface proportionnelle à l'effectif, un peu plus grande quand on zoome.
-  const RADIUS_STOPS = [[4, 2.5, 1.9], [9, 3.5, 2.9], [13, 5, 4.2]];
-  function radiusExpr(prop) {
-    const expr = ['interpolate', ['linear'], ['zoom']];
-    for (const [z, a, b] of RADIUS_STOPS) expr.push(z, ['+', a, ['*', b, ['sqrt', ['get', prop]]]]);
-    return expr;
+  const GROUPS = {
+    dept: ['dep-aplat', 'dep-trait', 'chiffres-dept'],
+    epci: ['epci-aplat', 'epci-trait', 'chiffres-epci'],
+    commune: ['secteur-aplat', 'secteur-trait', 'com-aplat', 'com-trait', 'chiffres-com'],
+  };
+  const MY_LAYERS = ['dep-contours', 'dep-aplat', 'dep-trait', 'epci-aplat', 'epci-trait', 'secteur-aplat', 'secteur-trait',
+    'com-aplat', 'com-trait', 'survol', 'lieu', 'lieu-nom', 'chiffres-dept', 'chiffres-epci', 'chiffres-com'];
+  const MY_SOURCES = ['departements', 'epci', 'communes', 'secteurs', 'chiffres-dept', 'chiffres-epci', 'chiffres-com', 'survol', 'lieu'];
+  // Données envoyées à chaque source : on ne renvoie que ce qui a changé (moins de clignotements).
+  const sent = new Map();
+  function sourceData(data) {
+    return {
+      departements: collection(data.dept), epci: collection(data.epci), communes: collection(data.commune),
+      secteurs: collection(data.sector), 'chiffres-dept': collection(data.labels.dept),
+      'chiffres-epci': collection(data.labels.epci), 'chiffres-com': collection(data.labels.commune),
+      lieu: venueGeoJSON(),
+    };
   }
-  function radiusAt(zoom, n) {
-    const s = RADIUS_STOPS;
-    const at = ([, a, b]) => a + b * Math.sqrt(n);
-    if (zoom <= s[0][0]) return at(s[0]);
-    for (let i = 1; i < s.length; i++) {
-      if (zoom <= s[i][0]) {
-        const t = (zoom - s[i - 1][0]) / (s[i][0] - s[i - 1][0]);
-        return at(s[i - 1]) + t * (at(s[i]) - at(s[i - 1]));
-      }
-    }
-    return at(s[s.length - 1]);
+  function signature(fc) {
+    return fc.features.map(f => (f.properties.id || '') + '|' + (f.properties.shade == null ? '' : f.properties.shade) + '|' +
+      (f.properties.n || '') + '|' + (f.geometry.type === 'Point' ? f.geometry.coordinates.join(',') : '')).join(';');
   }
+  const FILL_LAYERS = ['com-aplat', 'secteur-aplat', 'epci-aplat', 'dep-aplat'];
 
   function initMap() {
     if (!window.maplibregl) {
@@ -214,10 +578,17 @@
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
-      customAttribution: 'Communes : <a href="https://geo.api.gouv.fr/" rel="noopener">API Géo</a>',
+      customAttribution: 'Communes et intercommunalités : <a href="https://geo.api.gouv.fr/" rel="noopener">API Géo</a> · ' +
+        'Départements : <a href="https://geoservices.ign.fr/adminexpress" rel="noopener">IGN Admin Express</a> (Licence Ouverte)',
     }), 'bottom-right');
     map.on('style.load', installLayers);
+    // Sur téléphone, les crédits (bouton « i ») ne recouvrent pas le bas de la carte au départ.
+    map.once('load', () => {
+      const attrib = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+      if (narrow.matches && attrib) attrib.classList.remove('maplibregl-compact-show');
+    });
     map.on('error', e => console.warn('[carte]', e && e.error ? e.error.message : e));
+    map.on('zoom', () => { if (levelAt(map.getZoom()) !== legendLevel || wantedLevelAt(map.getZoom()) !== legendWanted) renderLegend(); });
     map.on('zoomend', renderLegend);
     // Le style sombre d'OpenFreeMap cite une icône absente de son sprite : image vide plutôt qu'un avertissement.
     map.on('styleimagemissing', e => { if (!map.hasImage(e.id)) map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
@@ -242,105 +613,110 @@
     return { regular, bold: bold || regular };
   }
 
+  /** Premier calque de texte du fond : les aplats passent dessous, les noms de lieux restent lisibles. */
+  function firstBaseSymbol() {
+    const mine = new Set(MY_LAYERS);
+    const l = (map.getStyle().layers || []).find(x => x.type === 'symbol' && !mine.has(x.id));
+    return l ? l.id : undefined;
+  }
+
   function installLayers() {
     if (!map) return;
     const c = palette();
     const fonts = styleFonts();
-    for (const id of ['lieu-nom', 'lieu', 'noms', 'bulles-n', 'bulles', 'amas-n', 'amas', 'liens']) {
-      if (map.getLayer(id)) map.removeLayer(id);
-    }
-    for (const id of ['communes', 'liens', 'lieu']) if (map.getSource(id)) map.removeSource(id);
-    if (map.hasImage('lieu-epingle')) map.removeImage('lieu-epingle');
+    for (const id of MY_LAYERS.slice().reverse()) if (map.getLayer(id)) map.removeLayer(id);
+    for (const id of MY_SOURCES) if (map.getSource(id)) map.removeSource(id);
+    for (const img of ['lieu-epingle', 'hachures']) if (map.hasImage(img)) map.removeImage(img);
     map.addImage('lieu-epingle', pinImage(c), { pixelRatio: 2 });
+    map.addImage('hachures', hatchImage(c), { pixelRatio: 2 });
 
-    map.addSource('communes', {
-      type: 'geojson',
-      data: communesGeoJSON(),
-      cluster: true,
-      clusterRadius: 44,
-      clusterMaxZoom: 7,
-      clusterProperties: { total: ['+', ['get', 'count']] },
-    });
-    map.addSource('liens', { type: 'geojson', data: arcsGeoJSON() });
-    map.addSource('lieu', { type: 'geojson', data: venueGeoJSON() });
+    sent.clear();
+    for (const [id, fc] of Object.entries(sourceData(buildView()))) {
+      map.addSource(id, { type: 'geojson', data: fc });
+      sent.set(id, signature(fc));
+    }
+    map.addSource('survol', { type: 'geojson', data: EMPTY });
 
+    const shadeMatch = list => ['match', ['get', 'shade'], 0, list[0], 1, list[1], 2, list[2], 3, list[3], list[4]];
+    const before = firstBaseSymbol();
+    const fill = (id, source, extra) => map.addLayer({
+      id, type: 'fill', source, ...extra,
+      paint: { 'fill-color': shadeMatch(c.fills), 'fill-opacity': FILL_OPACITY },
+    }, before);
+    const edge = (id, source, extra) => map.addLayer({
+      id, type: 'line', source, ...extra,
+      layout: { 'line-join': 'round' },
+      paint: { 'line-color': c.paper, 'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.5, 10, 1.2], 'line-opacity': 0.9 },
+    }, before);
+
+    // Tous les départements en filet fin : le repère de la vue d'ensemble.
     map.addLayer({
-      id: 'liens', type: 'line', source: 'liens',
-      layout: { 'line-cap': 'round', visibility: $('arcs').checked ? 'visible' : 'none' },
-      paint: {
-        'line-color': c.ink,
-        'line-opacity': ['interpolate', ['linear'], ['get', 'count'], 1, 0.18, 20, 0.4],
-        'line-width': ['interpolate', ['linear'], ['get', 'count'], 1, 0.6, 10, 1.6, 60, 3.2],
-      },
-    });
+      id: 'dep-contours', type: 'line', source: 'departements',
+      paint: { 'line-color': c.rule, 'line-width': 0.6, 'line-opacity': 0.75 },
+    }, before);
+    const filled = { filter: ['>', ['get', 'count'], 0] };
+    fill('dep-aplat', 'departements', filled);
+    edge('dep-trait', 'departements', filled);
+    fill('epci-aplat', 'epci');
+    edge('epci-trait', 'epci');
     map.addLayer({
-      id: 'amas', type: 'circle', source: 'communes', filter: ['has', 'point_count'],
-      paint: {
-        'circle-radius': radiusExpr('total'),
-        'circle-color': c.accent,
-        'circle-opacity': 0.88,
-        'circle-stroke-color': c.paper,
-        'circle-stroke-width': 1.5,
-      },
-    });
+      id: 'secteur-aplat', type: 'fill', source: 'secteurs',
+      paint: { 'fill-pattern': 'hachures', 'fill-opacity': 0.9 },
+    }, before);
     map.addLayer({
-      id: 'amas-n', type: 'symbol', source: 'communes', filter: ['has', 'point_count'],
-      layout: {
-        'text-field': ['to-string', ['get', 'total']],
-        'text-font': fonts.bold,
-        'text-size': ['interpolate', ['linear'], ['get', 'total'], 2, 11, 50, 13, 300, 16],
-        'text-allow-overlap': true,
-      },
-      paint: { 'text-color': c.accentInk, 'text-halo-color': c.accent, 'text-halo-width': 1.2 },
-    });
+      id: 'secteur-trait', type: 'line', source: 'secteurs',
+      paint: { 'line-color': c.sectorLine, 'line-width': 0.8, 'line-dasharray': [2, 2] },
+    }, before);
+    fill('com-aplat', 'communes');
+    edge('com-trait', 'communes');
     map.addLayer({
-      id: 'bulles', type: 'circle', source: 'communes', filter: ['!', ['has', 'point_count']],
-      paint: {
-        'circle-radius': radiusExpr('count'),
-        'circle-color': c.accent,
-        'circle-opacity': ['case', ['get', 'secteur'], 0.32, 0.85],
-        'circle-stroke-color': ['case', ['get', 'secteur'], c.accent, c.paper],
-        'circle-stroke-width': ['case', ['get', 'secteur'], 1.8, 1.2],
-      },
+      id: 'survol', type: 'line', source: 'survol',
+      layout: { 'line-join': 'round' },
+      paint: { 'line-color': c.ink, 'line-width': 2.2 },
     });
-    map.addLayer({
-      id: 'bulles-n', type: 'symbol', source: 'communes',
-      filter: ['all', ['!', ['has', 'point_count']], ['>=', ['get', 'count'], 5]],
-      layout: { 'text-field': ['to-string', ['get', 'count']], 'text-font': fonts.bold, 'text-size': 11, 'text-allow-overlap': true },
-      paint: { 'text-color': ['case', ['get', 'secteur'], c.ink, c.accentInk] },
-    });
-    map.addLayer({
-      id: 'noms', type: 'symbol', source: 'communes', minzoom: 7,
-      filter: ['!', ['has', 'point_count']],
-      layout: {
-        'text-field': ['get', 'nom'],
-        'text-font': fonts.regular,
-        'text-size': ['interpolate', ['linear'], ['get', 'count'], 1, 11, 30, 13],
-        'text-variable-anchor': ['left', 'right', 'top', 'bottom'],
-        'text-radial-offset': ['+', 0.6, ['*', 0.18, ['sqrt', ['get', 'count']]]],
-        'text-justify': 'auto',
-        'symbol-sort-key': ['-', ['get', 'count']],
-        'text-optional': true,
-      },
-      paint: { 'text-color': c.ink, 'text-halo-color': c.paper, 'text-halo-width': 1.6 },
-    });
+    // Le lieu sous les chiffres : son nom s'efface plutôt que de masquer un effectif.
     map.addLayer({
       id: 'lieu', type: 'symbol', source: 'lieu',
       layout: { 'icon-image': 'lieu-epingle', 'icon-anchor': 'bottom', 'icon-allow-overlap': true, 'icon-ignore-placement': true },
     });
     map.addLayer({
-      id: 'lieu-nom', type: 'symbol', source: 'lieu', minzoom: 10,
+      id: 'lieu-nom', type: 'symbol', source: 'lieu', minzoom: Z_EPCI,
       layout: {
         'text-field': ['get', 'nom'], 'text-font': fonts.bold, 'text-size': 12,
-        'text-anchor': 'bottom', 'text-offset': [0, -2.7], 'text-allow-overlap': true, 'text-max-width': 14,
+        'text-anchor': 'bottom', 'text-offset': [0, -2.7], 'text-max-width': 14,
       },
       paint: { 'text-color': c.ink, 'text-halo-color': c.paper, 'text-halo-width': 2 },
     });
-    // L'épingle passe au-dessus des bulles mais sous leurs effectifs : sa pointe
-    // marque le lieu, sa tête dépasse au-dessus de la bulle, le chiffre reste lisible.
-    map.moveLayer('bulles', 'amas-n');
-    map.moveLayer('lieu', 'amas-n');
+    const numbers = (id, size) => map.addLayer({
+      id, type: 'symbol', source: id,
+      layout: {
+        'text-field': ['get', 'label'],
+        'text-font': fonts.bold,
+        'text-size': size,
+        'symbol-sort-key': ['-', ['get', 'n']],
+        'text-padding': 1,
+      },
+      paint: { 'text-color': shadeMatch(c.inks) },
+    });
+    numbers('chiffres-dept', 12);
+    numbers('chiffres-epci', 12);
+    numbers('chiffres-com', ['interpolate', ['linear'], ['zoom'], 8.5, 10.5, 11, 12.5]);
+    applyLevelRanges();
     if (!CUSTOM_STYLE) frenchLabels();
+    renderLegend();
+  }
+
+  function applyLevelRanges() {
+    if (!map || !map.getLayer('dep-aplat')) return;
+    const r = levelRanges();
+    for (const [level, ids] of Object.entries(GROUPS)) {
+      for (const id of ids) {
+        if (!r[level]) { map.setLayoutProperty(id, 'visibility', 'none'); continue; }
+        map.setLayoutProperty(id, 'visibility', 'visible');
+        map.setLayerZoomRange(id, r[level][0], r[level][1]);
+      }
+    }
+    map.setLayerZoomRange('dep-contours', 0, r.commune ? Z_COMMUNE : 24);
   }
 
   /** Épingle du lieu de l'événement (dessinée ici pour suivre le thème). */
@@ -368,9 +744,23 @@
     return g.getImageData(0, 0, w, h);
   }
 
+  /** Hachures pâles des secteurs : « quelque part dans ce code postal ». */
+  function hatchImage(c) {
+    const n = 16; // 8 px affichés
+    const cv = document.createElement('canvas');
+    cv.width = n; cv.height = n;
+    const g = cv.getContext('2d');
+    g.fillStyle = c.sectorFill;
+    g.fillRect(0, 0, n, n);
+    g.strokeStyle = c.sectorLine;
+    g.lineWidth = 2.2;
+    for (const k of [-n, 0, n]) { g.beginPath(); g.moveTo(k, n); g.lineTo(k + n, 0); g.stroke(); }
+    return g.getImageData(0, 0, n, n);
+  }
+
   /** Noms de lieux du fond de carte en français quand les tuiles le permettent. */
   function frenchLabels() {
-    const mine = new Set(['amas-n', 'bulles-n', 'noms', 'lieu-nom']);
+    const mine = new Set(MY_LAYERS);
     for (const layer of map.getStyle().layers || []) {
       if (layer.type !== 'symbol' || mine.has(layer.id)) continue;
       const tf = layer.layout && layer.layout['text-field'];
@@ -380,50 +770,25 @@
     }
   }
 
+  let refreshTimer = 0;
+  /** Pendant le chargement des contours, la carte est redessinée par paquets. */
+  function scheduleRefresh() {
+    if (refreshTimer) return;
+    refreshTimer = setTimeout(() => { refreshTimer = 0; refreshMap(); }, 350);
+  }
+
   function refreshMap() {
-    if (!map || !map.getSource('communes')) return;
-    map.getSource('communes').setData(communesGeoJSON());
-    map.getSource('liens').setData(arcsGeoJSON());
-    map.getSource('lieu').setData(venueGeoJSON());
-    if (map.getLayer('liens')) map.setLayoutProperty('liens', 'visibility', $('arcs').checked ? 'visible' : 'none');
-    renderLegend();
-  }
-
-  function communesGeoJSON() {
-    const s = state.summary;
-    if (!s) return EMPTY;
-    return {
-      type: 'FeatureCollection',
-      features: s.communes.map(c => ({
-        type: 'Feature',
-        geometry: { type: 'Point', coordinates: [c.lng, c.lat] },
-        properties: { id: c.id, nom: c.nom, dept: c.dept, count: c.count, secteur: !!c.communes, liste: c.communes ? c.communes.join(', ') : '' },
-      })),
-    };
-  }
-
-  /** Arc courbe d'une commune vers le lieu (courbe de Bézier quadratique). */
-  function arc(a, b) {
-    const k = Math.cos(((a[1] + b[1]) / 2) * Math.PI / 180);
-    const ax = a[0] * k, bx = b[0] * k, ay = a[1], by = b[1];
-    const cx = (ax + bx) / 2 - (by - ay) * 0.2, cy = (ay + by) / 2 + (bx - ax) * 0.2;
-    const pts = [];
-    for (let i = 0; i <= 24; i++) {
-      const t = i / 24, u = 1 - t;
-      pts.push([(u * u * ax + 2 * u * t * cx + t * t * bx) / k, u * u * ay + 2 * u * t * cy + t * t * by]);
+    const data = buildView();
+    if (map && map.getSource('departements')) {
+      for (const [id, fc] of Object.entries(sourceData(data))) {
+        const sig = signature(fc);
+        if (sent.get(id) === sig) continue;
+        map.getSource(id).setData(fc);
+        sent.set(id, sig);
+      }
+      applyLevelRanges();
     }
-    return pts;
-  }
-
-  function arcsGeoJSON() {
-    const s = state.summary, v = state.venue;
-    if (!s || !v) return EMPTY;
-    return {
-      type: 'FeatureCollection',
-      features: s.communes
-        .filter(c => R.haversineKm(c, v) > 1)
-        .map(c => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: arc([c.lng, c.lat], [v.lng, v.lat]) }, properties: { count: c.count } })),
-    };
+    renderLegend();
   }
 
   function venueGeoJSON() {
@@ -443,141 +808,210 @@
     const xs = use.map(p => p[0]), ys = use.map(p => p[1]);
     const small = narrow.matches;
     map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], {
-      padding: small ? { top: 30, right: 50, bottom: 70, left: 24 } : { top: 50, right: 70, bottom: 110, left: 50 },
+      padding: small ? { top: 30, right: 50, bottom: 40, left: 24 } : { top: 50, right: 70, bottom: 60, left: 50 },
       maxZoom: 10,
       duration: animate(),
     });
   }
 
-  /* ---------- infobulles, clics */
+  /** Cadre une emprise en restant dans une plage de zoom (celle du niveau visé). */
+  function zoomToBox(box, minZoom, maxZoom) {
+    if (!map || !box) return;
+    const small = narrow.matches;
+    const padding = small ? 24 : 60;
+    let cam = null;
+    try { cam = map.cameraForBounds(box, { padding }); } catch (e) { cam = null; }
+    const center = cam && cam.center ? cam.center : [(box[0][0] + box[1][0]) / 2, (box[0][1] + box[1][1]) / 2];
+    const zoom = Math.min(maxZoom, Math.max(minZoom, cam && isFinite(cam.zoom) ? cam.zoom : minZoom));
+    map.easeTo({ center, zoom, duration: animate() });
+  }
+
+  function zoomInto(t) {
+    if (t.level === 'dept') zoomToBox(t.box, Z_EPCI + 0.05, Z_COMMUNE - 0.05);
+    else if (t.level === 'epci') zoomToBox(t.box, Z_COMMUNE + 0.05, 12);
+  }
+
+  /* ---------- infobulles, survol, clics */
 
   let popup = null;
-  let pinned = false; // infobulle ouverte depuis un classement : le survol ne la remplace pas
+  let pinned = false;     // infobulle ouverte depuis un classement : le survol ne la remplace pas
+  let hovered = null;     // territoire sous la souris
+  let tapped = null;      // territoire touché une fois (écran tactile)
+  let lastPointer = 'mouse';
 
-  function popupHTML(props) {
-    const s = state.summary;
-    if (props.point_count) {
-      return `<strong>${fmt(props.total)} participants</strong><span>dans ${fmt(props.point_count)} communes proches</span><span class="popup__hint">Clique pour les séparer</span>`;
+  function sectorLine(sec) {
+    return `Secteur ${esc(sectorCp(sec))} : ${participants(sec.count)} dont la commune n'est pas précisée`;
+  }
+
+  function popupHTML(t, touch) {
+    const lines = [`<strong>${esc(t.nom || 'Commune')}</strong>`];
+    if (t.level === 'commune') {
+      if (t.count) {
+        lines.push(`<span>${participants(t.count)}${t.pct ? `, ${t.pct} %` : ''}</span>`);
+        const sub = [deptLabel(t.dept)];
+        if (state.venue && t.place) sub.push(`à ${fmt(R.haversineKm(state.venue, t.place))} km du lieu`);
+        lines.push(`<span>${esc(sub.join(' · '))}</span>`);
+        for (const sec of t.sectors) {
+          lines.push(`<span class="popup__sector">Secteur ${esc(sectorCp(sec))}, qui couvre aussi cette commune : ${participants(sec.count)} dont la commune n'est pas précisée.</span>`);
+        }
+      } else {
+        for (const sec of t.sectors) {
+          lines.push(`<span class="popup__sector">${sectorLine(sec)}</span>`);
+          lines.push(`<span class="popup__hint">Communes de ce code postal : ${esc(sec.communes.join(', '))}.</span>`);
+        }
+      }
+      return lines.join('');
     }
-    const pct = s && s.located ? Math.round((100 * props.count) / s.located) : 0;
-    const km = state.venue ? R.haversineKm(state.venue, communeById(props.id) || { lng: 0, lat: 0 }) : null;
-    const lines = [
-      `<strong>${esc(props.nom)}</strong>`,
-      `<span>${fmt(props.count)} ${plural(props.count, 'participant', 'participants')}${pct ? `, ${pct} %` : ''}</span>`,
-    ];
-    if (props.secteur) {
-      lines.push(`<span>Commune non précisée. Communes de ce code postal : ${esc(props.liste)}.</span>`);
-    } else {
-      lines.push(`<span>${esc(deptLabel(props.dept))}</span>`);
+    lines.push(`<span>${participants(t.count)}${t.pct ? `, ${t.pct} %` : ''}</span>`);
+    if (t.level === 'epci') {
+      if (t.alone) lines.push('<span>Commune sans intercommunalité</span>');
+      else if (t.communes || t.inSectors) {
+        if (t.communes) lines.push(`<span>${fmt(t.communes)} ${plural(t.communes, 'commune représentée', 'communes représentées')}</span>`);
+        if (t.inSectors) lines.push(`<span>dont ${participants(t.inSectors)} au code postal seulement</span>`);
+      }
     }
-    if (km != null) lines.push(`<span>À ${fmt(km)} km du lieu</span>`);
+    const next = LEVELS[t.level].next;
+    if (next && t.box && !(t.level === 'epci' && t.alone)) {
+      lines.push(`<span class="popup__hint">${touch ? 'Touche à nouveau' : 'Clique'} pour voir ${next}</span>`);
+    }
     return lines.join('');
   }
 
-  function openPopup(lngLat, props) {
-    if (!popup) popup = new maplibregl.Popup({ closeButton: false, offset: 12, maxWidth: '280px', className: 'popup' });
-    popup.setLngLat(lngLat).setHTML(popupHTML(props)).addTo(map);
+  function openPopup(lngLat, t, touch) {
+    if (!popup) {
+      popup = new maplibregl.Popup({ closeButton: false, offset: 14, maxWidth: '290px', className: 'popup' });
+      popup.on('close', () => { pinned = false; setHover(null); });
+    }
+    popup.setLngLat(lngLat).setHTML(popupHTML(t, touch));
+    if (!popup.isOpen()) popup.addTo(map);
   }
 
-  function communeById(id) {
-    return state.summary && state.summary.communes.find(c => c.id === id);
+  function closePopup() { if (popup && popup.isOpen()) popup.remove(); }
+
+  /** Contour du territoire survolé, en trait foncé. */
+  function setHover(t) {
+    hovered = t;
+    if (!map || !map.getSource('survol')) return;
+    let geometry = null;
+    if (t) {
+      const key = t.id.split(':');
+      if (t.level === 'dept') geometry = (contours.dept.get(key[1]) || {}).geometry;
+      else if (t.level === 'epci') geometry = t.alone ? (contours.commune.get(key[2]) || {}).geometry : (contours.epci.get(key[1]) || {}).geometry;
+      else geometry = (contours.commune.get(key[1]) || {}).geometry;
+    }
+    map.getSource('survol').setData(geometry ? { type: 'FeatureCollection', features: [feature(geometry, {})] } : EMPTY);
+  }
+
+  function territoryAt(point) {
+    const layers = FILL_LAYERS.filter(id => map.getLayer(id));
+    const f = map.queryRenderedFeatures(point, { layers })[0];
+    return f ? view.territories.get(f.properties.id) : null;
   }
 
   function bindMapEvents() {
-    for (const layer of ['bulles', 'amas']) {
-      map.on('mouseenter', layer, () => { if (!state.picking) map.getCanvas().style.cursor = 'pointer'; });
-      map.on('mouseleave', layer, () => {
-        if (!state.picking) map.getCanvas().style.cursor = '';
-        if (popup && !pinned) popup.remove();
+    const canvas = map.getCanvasContainer();
+    for (const type of ['pointerdown', 'pointermove']) canvas.addEventListener(type, e => { lastPointer = e.pointerType || 'mouse'; }, true);
+    let frame = 0;
+    map.on('mousemove', e => {
+      if (state.picking || lastPointer === 'touch') return;
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const t = territoryAt(e.point);
+        map.getCanvas().style.cursor = t ? 'pointer' : '';
+        if (pinned) return;
+        if (!t) { if (hovered) { setHover(null); closePopup(); } return; }
+        if (!hovered || hovered.id !== t.id) setHover(t);
+        openPopup(e.lngLat, t, false);
       });
-      map.on('mousemove', layer, e => {
-        if (state.picking || pinned) return;
-        const f = e.features[0];
-        openPopup(f.geometry.coordinates, f.properties);
-      });
-    }
-    map.on('click', 'bulles', e => {
-      if (state.picking) return;
-      const f = e.features[0];
-      openPopup(f.geometry.coordinates, f.properties);
     });
-    map.on('click', 'amas', async e => {
-      if (state.picking) return;
-      const f = e.features[0];
-      try {
-        const zoom = await map.getSource('communes').getClusterExpansionZoom(f.properties.cluster_id);
-        map.easeTo({ center: f.geometry.coordinates, zoom: zoom + 0.2, duration: animate() });
-      } catch (err) {
-        map.easeTo({ center: f.geometry.coordinates, zoom: map.getZoom() + 2, duration: animate() });
-      }
+    map.getCanvas().addEventListener('mouseleave', () => {
+      if (state.picking || pinned) return;
+      setHover(null);
+      closePopup();
     });
     map.on('click', e => {
-      if (!state.picking) return;
-      stopPicking();
-      placeVenueAt(e.lngLat.lng, e.lngLat.lat);
+      if (state.picking) {
+        stopPicking();
+        placeVenueAt(e.lngLat.lng, e.lngLat.lat);
+        return;
+      }
+      if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      const t = territoryAt(e.point);
+      pinned = false;
+      if (!t) { tapped = null; setHover(null); closePopup(); return; }
+      const touch = lastPointer === 'touch' || lastPointer === 'pen';
+      // Écran tactile : un premier toucher montre l'infobulle, le second zoome.
+      if (touch && (t.level === 'commune' || !tapped || tapped !== t.id)) {
+        tapped = t.id;
+        setHover(t);
+        openPopup(e.lngLat, t, true);
+        return;
+      }
+      tapped = null;
+      if (t.level === 'commune') { setHover(t); openPopup(e.lngLat, t, false); return; }
+      setHover(null);
+      closePopup();
+      zoomInto(t);
+    });
+    map.on('movestart', e => { if (e.originalEvent) tapped = null; });
+    map.on('zoomstart', () => {
+      if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      if (pinned) return;
+      setHover(null);
+      closePopup();
     });
   }
 
   /* ------------------------------------------------------------ légende */
 
-  function niceValues(max) {
-    const nice = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
-    const top = nice.filter(v => v <= Math.max(1, max)).pop();
-    const mid = nice.filter(v => v <= top / 3).pop();
-    return [...new Set([1, mid || 1, top])].filter(v => v <= top);
+  let legendLevel = null, legendWanted = null;
+
+  function legendSwatches(classes, c) {
+    if (!classes) return '';
+    return `<ul class="legend__classes">` + classes.labels.map((label, k) => {
+      const sh = R.shadeOf(k, classes.breaks.length);
+      return `<li><span class="legend__swatch" style="background:${c.fills[sh]}" aria-hidden="true"></span>${esc(label)}</li>`;
+    }).join('') + `</ul>`;
   }
 
-  function legendValues() {
-    const s = state.summary;
-    if (!s || !s.communes.length) return [];
-    // Les amas additionnent les communes : on prend le plus gros effectif visible.
-    let max = s.communes[0].count;
-    if (map && map.getZoom() < 8 && map.getLayer('amas')) {
-      const rendered = map.queryRenderedFeatures({ layers: ['amas'] });
-      for (const f of rendered) max = Math.max(max, f.properties.total || 0);
-    }
-    return niceValues(max);
-  }
-
-  /**
-   * Cercles emboîtés posés sur leur base, chacun relié à son effectif.
-   * Les étiquettes sont écartées d'au moins 12 px pour rester lisibles.
-   */
-  function legendGeometry(zoom) {
-    const values = legendValues();
-    const radii = values.map(v => radiusAt(zoom, v));
-    const rMax = Math.max(...radii, 1);
-    const gap = 12;
-    const items = values.map((value, i) => ({ value, r: radii[i] }));
-    // Du plus petit au plus grand : chaque étiquette au moins `gap` au-dessus de la précédente.
-    const base = rMax * 2 + 1;
-    let prev = Infinity;
-    for (const it of items) {
-      it.cy = base - it.r;
-      it.ty = Math.min(it.cy - it.r, prev - gap);
-      prev = it.ty;
-    }
-    const top = Math.min(0, ...items.map(it => it.ty - 6));
-    for (const it of items) { it.cy -= top; it.ty -= top; it.cx = rMax + 1; it.x1 = rMax * 2 + 4; it.x2 = rMax * 2 + 12; }
-    return { items: items.slice().reverse(), w: rMax * 2 + 44, h: base - top + 1 };
+  function loadingNote(level) {
+    const st = view.status[level];
+    if (!st || st.ready || !st.total) return '';
+    const what = level === 'epci' ? 'Contours des intercommunalités' : 'Contours des communes';
+    return `<div class="legend__loading" role="status"><span>${what} : ${fmt(st.done)} sur ${fmt(st.total)}…</span>` +
+      `<progress max="${st.total}" value="${st.done}"></progress></div>`;
   }
 
   function renderLegend() {
     const el = $('legende');
     const s = state.summary;
     if (!s || !s.communes.length || !map) { el.hidden = true; return; }
-    const lg = legendGeometry(map.getZoom());
-    const w = lg.w, h = lg.h;
-    const circles = lg.items.map(it =>
-      `<circle cx="${it.cx}" cy="${it.cy}" r="${it.r}" />` +
-      `<polyline points="${it.cx},${it.cy - it.r} ${it.x1},${it.cy - it.r} ${it.x2},${it.ty}" />` +
-      `<text x="${it.x2 + 3}" y="${it.ty + 4}">${fmt(it.value)}</text>`).join('');
-    const hasSector = s.communes.some(c => c.communes);
-    el.innerHTML =
-      `<p class="legend__title">Participants par commune</p>` +
-      `<svg class="legend__sizes" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${circles}</svg>` +
-      (hasSector ? `<p class="legend__item"><span class="swatch swatch--sector" aria-hidden="true"></span>Secteur : code postal partagé, commune non précisée</p>` : '') +
-      (state.venue ? `<p class="legend__item"><svg class="swatch swatch--venue" viewBox="0 0 22 30" aria-hidden="true"><path d="M11 28.5C9.5 21 2.5 17 2.5 10a8.5 8.5 0 0 1 17 0c0 7-7 11-8.5 18.5z"/><circle cx="11" cy="10" r="3"/></svg><span>Lieu de l'événement${state.venue.name ? ' : ' + esc(state.venue.name) : ''}</span></p>` : '');
+    const zoom = map.getZoom();
+    const level = levelAt(zoom);
+    const wanted = wantedLevelAt(zoom);
+    legendLevel = level;
+    legendWanted = wanted;
+    const c = palette();
+    const classes = view.classes[level];
+    const hasSector = level === 'commune' && s.communes.some(isSector);
+    let html = `<p class="legend__title">Participants ${LEVELS[level].title}</p>` + legendSwatches(classes, c);
+    if (hasSector) {
+      html += `<p class="legend__item"><span class="swatch swatch--sector" aria-hidden="true"></span>Secteur : code postal partagé, commune non précisée</p>`;
+    }
+    if (state.venue) {
+      html += `<p class="legend__item"><svg class="swatch swatch--venue" viewBox="0 0 22 30" aria-hidden="true"><path d="M11 28.5C9.5 21 2.5 17 2.5 10a8.5 8.5 0 0 1 17 0c0 7-7 11-8.5 18.5z"/><circle cx="11" cy="10" r="3"/></svg><span>Lieu de l'événement${state.venue.name ? ' : ' + esc(state.venue.name) : ''}</span></p>`;
+    }
+    // Contours encore en route : la carte garde le niveau précédent en attendant.
+    html += loadingNote('epci') + loadingNote('commune');
+    const failed = (view.status.epci.failed || 0) + (view.status.commune.failed || 0);
+    if (failed && loading.active === 0) {
+      html += `<p class="legend__warn">${fmt(failed)} ${plural(failed, 'contour n’a pas pu être chargé', 'contours n’ont pas pu être chargés')} (API Géo). <button type="button" class="btn btn--inline" id="contours-reessayer">Réessayer</button></p>`;
+    }
+    if (level !== 'commune') {
+      html += `<p class="legend__hint">${narrow.matches ? 'Touche' : 'Clique sur'} ${level === 'dept' ? 'un département' : 'une intercommunalité'} pour voir ${LEVELS[level].next}.</p>`;
+    }
+    el.innerHTML = html;
     el.hidden = false;
   }
 
@@ -619,8 +1053,13 @@
     state.fileName = name;
     const header = R.findHeader(rows);
     if (!header) {
+      // Aucune colonne de lieu : un message qui dit quoi faire, plutôt qu'une carte vide.
       const index = rows.findIndex(r => r.some(v => v.trim()));
-      openColumnDialog(index, null, true);
+      clearResults();
+      showAlert(`« ${name} » : ` + R.placeProblem(null, []).message, {
+        label: 'Choisir les colonnes à la main',
+        run: () => openColumnDialog(index, null, true),
+      });
       return;
     }
     state.header = header;
@@ -630,7 +1069,16 @@
   async function resolveRows() {
     const { rows, header } = state;
     state.regs = R.extractRegs(rows, header.index, header.columns);
-    if (!state.regs.length) { showAlert("Aucune ligne de participant sous l'en-tête de ce fichier."); return; }
+    const problem = R.placeProblem(header, state.regs);
+    if (problem) {
+      clearResults();
+      showAlert(`« ${state.fileName} » : ` + problem.message, {
+        label: 'Choisir d’autres colonnes',
+        run: () => openColumnDialog(header.index, header.columns, false),
+      });
+      return;
+    }
+    hideAlert();
     setView('progression');
     $('progression-barre').value = 0;
     $('progression-detail').textContent = '';
@@ -658,6 +1106,7 @@
   function recompute() {
     if (state.mode === 'fichier') state.summary = R.aggregate(state.regs, state.results, state.settings);
     render();
+    planContours();
   }
 
   async function retryNetwork() {
@@ -667,6 +1116,7 @@
 
   function openShare(obj) {
     const shared = R.fromShare(obj);
+    hideAlert();
     state.mode = 'partage';
     state.rows = null;
     state.header = null;
@@ -677,6 +1127,7 @@
     state.venue = shared.venue;
     setTitle(shared.title);
     render();
+    planContours();
     showResults();
   }
 
@@ -767,8 +1218,8 @@
     const s = state.summary;
     if (!s) return;
     const depts = R.departements(s.communes);
-    const nCommunes = s.communes.filter(c => !c.communes).length;
-    const sectors = s.communes.filter(c => c.communes);
+    const nCommunes = s.communes.filter(c => !isSector(c)).length;
+    const sectors = s.communes.filter(isSector);
     const inSectors = sectors.reduce((n, c) => n + c.count, 0);
 
     $('chiffres').innerHTML =
@@ -796,13 +1247,13 @@
     renderVenue();
     renderRanking('communes', s.communes, c => ({
       name: c.nom,
-      tag: c.communes ? 'code postal partagé' : c.dept,
-      label: `${c.nom}, ${c.communes ? 'secteur de code postal' : deptLabel(c.dept)} : ${c.count} ${plural(c.count, 'participant', 'participants')}`,
+      tag: isSector(c) ? 'code postal partagé' : c.dept,
+      label: `${c.nom}, ${isSector(c) ? 'secteur de code postal' : deptLabel(c.dept)} : ${participants(c.count)}`,
     }), 10);
     renderRanking('depts', depts.map(d => ({ ...d, id: d.code })), d => ({
       name: d.nom || 'Département ' + d.code,
       code: d.code,
-      label: `${deptLabel(d.code)} : ${d.count} ${plural(d.count, 'participant', 'participants')}`,
+      label: `${deptLabel(d.code)} : ${participants(d.count)}`,
     }), 8);
     renderReading();
     refreshMap();
@@ -837,22 +1288,29 @@
     more.setAttribute('aria-expanded', String(state.showAll[kind]));
   }
 
+  /** Clic dans un classement : la carte va au territoire, au niveau qui le montre. */
   function focusRankingItem(kind, id) {
-    if (!map) return;
+    if (!map || !state.summary) return;
     if (kind === 'communes') {
-      const c = communeById(id);
+      const c = state.summary.communes.find(x => x.id === id);
       if (!c) return;
-      map.easeTo({ center: [c.lng, c.lat], zoom: Math.max(map.getZoom(), 9.5), duration: animate() });
+      const codes = isSector(c) ? sectorCodes(c) : [c.insee];
+      const geoms = codes.map(code => (contours.commune.get(code) || {}).geometry).filter(Boolean);
+      const box = R.bbox(...geoms) || [[c.lng - 0.05, c.lat - 0.05], [c.lng + 0.05, c.lat + 0.05]];
+      const t = view.territories.get('commune:' + c.insee);
       map.once('moveend', () => {
-        openPopup([c.lng, c.lat], { id: c.id, nom: c.nom, dept: c.dept, count: c.count, secteur: !!c.communes, liste: (c.communes || []).join(', ') });
+        const at = isSector(c) ? [c.lng, c.lat] : (t && t.label) || [c.lng, c.lat];
+        const info = isSector(c)
+          ? { id: 'secteur:' + c.id, level: 'commune', nom: c.nom, count: 0, sectors: [c] }
+          : t || { id: 'commune:' + c.id, level: 'commune', nom: c.nom, count: c.count, sectors: [] };
+        openPopup(at, info, false);
+        setHover(isSector(c) ? null : info);
         pinned = true;
-        popup.once('close', () => { pinned = false; });
       });
+      zoomToBox(box, Z_COMMUNE + 0.3, 10.5);
     } else {
-      const pts = state.summary.communes.filter(c => c.dept === id);
-      if (!pts.length) return;
-      const xs = pts.map(c => c.lng), ys = pts.map(c => c.lat);
-      map.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], { padding: 80, maxZoom: 10, duration: animate() });
+      const t = view.territories.get('dept:' + id);
+      if (t && t.box) zoomToBox(t.box, Z_EPCI + 0.05, Z_COMMUNE - 0.05);
     }
     if (narrow.matches) window.scrollTo({ top: 0, behavior: motion.matches ? 'auto' : 'smooth' });
   }
@@ -913,9 +1371,8 @@
     const v = state.venue;
     $('lieu-actuel').innerHTML = v
       ? `<b>${esc(v.name || 'Point choisi sur la carte')}</b>`
-      : "Facultatif : place-le pour tracer les liens et connaître les distances.";
+      : 'Facultatif : place-le pour connaître les distances.';
     $('lieu-retirer').hidden = !v;
-    $('arcs-option').hidden = !v;
   }
 
   function setVenue(v) {
@@ -965,7 +1422,7 @@
     $('lieu-pointer').setAttribute('aria-pressed', 'true');
     $('consigne-carte').hidden = false;
     if (map) map.getCanvas().style.cursor = 'crosshair';
-    if (popup) popup.remove();
+    closePopup();
     if (narrow.matches) window.scrollTo({ top: 0, behavior: motion.matches ? 'auto' : 'smooth' });
   }
   function stopPicking() {
@@ -1001,7 +1458,7 @@
   function attributionText() {
     const el = document.querySelector('.maplibregl-ctrl-attrib-inner');
     const text = el ? el.textContent.replace(/\s+/g, ' ').trim() : '';
-    return text || 'Communes : API Géo';
+    return text || 'Communes et intercommunalités : API Géo · Départements : IGN Admin Express (Licence Ouverte)';
   }
 
   async function exportPNG() {
@@ -1010,6 +1467,8 @@
     btn.disabled = true;
     try {
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
+      closePopup();
+      setHover(null);
       // Attendre que les tuiles soient dessinées (sans bloquer si le réseau traîne).
       await Promise.race([new Promise(resolve => { map.once('idle', resolve); map.triggerRepaint(); }), sleep(4000)]);
       const src = map.getCanvas();
@@ -1017,10 +1476,12 @@
       const c = palette();
       const s = state.summary;
       const depts = R.departements(s.communes);
-      const nCommunes = s.communes.filter(x => !x.communes).length;
+      const nCommunes = s.communes.filter(x => !isSector(x)).length;
+      const level = levelAt(map.getZoom());
+      const classes = view.classes[level];
       const W = src.width;
       const pad = 20 * ratio;
-      const band = 96 * ratio;
+      const band = 112 * ratio;
       const out = document.createElement('canvas');
       out.width = W;
       out.height = src.height + band;
@@ -1035,26 +1496,33 @@
         ctx.font = `${weight} ${size * ratio}px Archivo, system-ui, sans-serif`;
         if ('fontStretch' in ctx) ctx.fontStretch = stretch || 'normal'; // après ctx.font, qui le remet à zéro
       };
-      // Légende des tailles, à droite
-      const lg = legendGeometry(map.getZoom());
-      const k = Math.min(ratio, (band - pad) / Math.max(lg.h, 1)); // tient dans la bande
-      const lx = W - pad - lg.w * k, ly = src.height + band - pad * 0.6 - lg.h * k;
-      ctx.strokeStyle = c.ink;
-      ctx.lineWidth = Math.max(1, k);
-      font(500, 11 * k / ratio);
-      for (const it of lg.items) {
-        ctx.globalAlpha = 0.85;
-        ctx.fillStyle = c.accent;
-        ctx.beginPath(); ctx.arc(lx + it.cx * k, ly + it.cy * k, it.r * k, 0, Math.PI * 2); ctx.fill();
+      // Légende des classes, à droite : le niveau affiché, puis une case par classe.
+      ctx.textBaseline = 'middle';
+      font(600, 11);
+      const legendTitle = 'Participants ' + LEVELS[level].title;
+      const labels = classes ? classes.labels : [];
+      font(500, 11);
+      const colW = Math.max(...labels.map(l => ctx.measureText(l).width), 0) + 22 * ratio;
+      font(600, 11);
+      const legendW = Math.max(ctx.measureText(legendTitle).width, colW);
+      const lx = W - pad - legendW;
+      let ly = src.height + 18 * ratio;
+      ctx.fillStyle = c.ink;
+      ctx.fillText(legendTitle, lx, ly);
+      font(500, 11);
+      labels.forEach((label, k) => {
+        ly += 15 * ratio;
+        const sh = R.shadeOf(k, classes.breaks.length);
+        ctx.globalAlpha = FILL_OPACITY;
+        ctx.fillStyle = c.fills[sh];
+        ctx.fillRect(lx, ly - 5 * ratio, 16 * ratio, 10 * ratio);
         ctx.globalAlpha = 1;
-        ctx.beginPath(); ctx.arc(lx + it.cx * k, ly + it.cy * k, it.r * k, 0, Math.PI * 2); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(lx + it.cx * k, ly + (it.cy - it.r) * k); ctx.lineTo(lx + it.x2 * k, ly + it.ty * k); ctx.stroke();
         ctx.fillStyle = c.ink;
-        ctx.fillText(fmt(it.value), lx + (it.x2 + 3) * k, ly + (it.ty + 4) * k);
-      }
+        ctx.fillText(label, lx + 22 * ratio, ly);
+      });
       // Titre et chiffres, à gauche
-      const maxText = lx - pad * 2;
       ctx.textBaseline = 'alphabetic';
+      const maxText = lx - pad * 2;
       const fit = (text, x, y) => {
         let t = text;
         while (ctx.measureText(t).width > maxText && t.length > 4) t = t.slice(0, -2) + '…';
@@ -1062,14 +1530,18 @@
       };
       ctx.fillStyle = c.ink;
       font(780, 26, 'condensed');
-      fit(state.title || "D'où viennent les participants", pad, src.height + 36 * ratio);
+      fit(state.title || "D'où viennent les participants", pad, src.height + 38 * ratio);
       font(400, 14);
       const line = `${fmt(s.participants)} participants, venant de ${fmt(nCommunes)} ${plural(nCommunes, 'commune', 'communes')} et de ${fmt(depts.length)} ${plural(depts.length, 'département', 'départements')}.` +
         (state.venue && state.venue.name ? ` Lieu : ${state.venue.name}.` : '');
-      fit(line, pad, src.height + 60 * ratio);
+      fit(line, pad, src.height + 62 * ratio);
+      // Crédits sur deux lignes (données, puis fond de carte) pour ne jamais en couper un.
       ctx.fillStyle = c.muted;
       font(400, 10);
-      fit(attributionText(), pad, src.height + band - pad + 2 * ratio);
+      const credits = attributionText().split(/\s*\|\s*/);
+      const second = credits.slice(1).join(' · ');
+      fit(credits[0], pad, src.height + band - pad + (second ? -11 : 2) * ratio);
+      if (second) fit(second, pad, src.height + band - pad + 3 * ratio);
 
       const blob = await new Promise(resolve => out.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('image vide');
@@ -1111,20 +1583,25 @@
     }
   }
 
-  function reset() {
-    stopPicking();
-    hideAlert();
-    Object.assign(state, {
-      mode: 'vide', fileName: '', rows: null, header: null, regs: [], results: [], summary: null, sharedMeta: null, venue: null,
-      showAll: { communes: false, depts: false },
-    });
-    setTitle('');
-    if (popup) popup.remove();
+  /** Retour à l'accueil sans carte ; garde le fichier lu (pour la fenêtre des colonnes). */
+  function clearResults() {
+    Object.assign(state, { mode: 'vide', summary: null, results: [], sharedMeta: null, showAll: { communes: false, depts: false } });
+    closePopup();
+    setHover(null);
+    planContours();
     renderVenue();
     refreshMap();
     $('legende').hidden = true;
-    $('fichier').value = '';
     setView('accueil');
+  }
+
+  function reset() {
+    stopPicking();
+    hideAlert();
+    Object.assign(state, { fileName: '', rows: null, header: null, regs: [], venue: null });
+    setTitle('');
+    clearResults();
+    $('fichier').value = '';
     if (map) map.fitBounds(FRANCE, { padding: 16, duration: animate() });
     $('choisir').focus();
   }
@@ -1166,7 +1643,6 @@
     });
     $('lieu-pointer').addEventListener('click', () => (state.picking ? stopPicking() : startPicking()));
     $('lieu-retirer').addEventListener('click', () => setVenue(null));
-    $('arcs').addEventListener('change', refreshMap);
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.picking) stopPicking(); });
 
     $('communes-tout').addEventListener('click', () => { state.showAll.communes = !state.showAll.communes; render(); });
@@ -1183,6 +1659,7 @@
       if (e.target.id === 'opt-attente') { state.settings.excludeWaiting = e.target.checked; recompute(); }
       if (e.target.id === 'opt-annule') { state.settings.excludeCancelled = e.target.checked; recompute(); }
     });
+    $('legende').addEventListener('click', e => { if (e.target.id === 'contours-reessayer') retryContours(); });
 
     $('export-png').addEventListener('click', exportPNG);
     $('export-json').addEventListener('click', exportJSON);
