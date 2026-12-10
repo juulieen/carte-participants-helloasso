@@ -5,7 +5,7 @@ Dépose l'export HelloAsso de ton événement, vois d'où viennent tes participa
 **Démo en ligne : https://juulieen.github.io/carte-participants-helloasso/**
 (bouton « Essayer avec des données de démonstration », ou directement [`?demo`](https://juulieen.github.io/carte-participants-helloasso/?demo))
 
-![Carte de démonstration : 180 participants inventés autour de Valence, bulles par commune, liens vers le lieu de l'événement](docs/apercu.png)
+![Carte de démonstration : 180 participants inventés autour de Valence, communes teintées selon leur effectif, secteurs de code postal hachurés](docs/apercu.png)
 
 > Outil libre et **non officiel**, sans aucun lien avec HelloAsso. Il lit simplement
 > le fichier d'export que HelloAsso te donne.
@@ -15,12 +15,12 @@ Dépose l'export HelloAsso de ton événement, vois d'où viennent tes participa
 Pour une association, un club, l'organisation d'une course, d'un festival ou d'un
 loto qui vend ses billets ou ses inscriptions sur HelloAsso :
 
-- une **carte** des communes d'où viennent les participants, en bulles proportionnelles
-  qui se regroupent quand on dézoome ;
+- une **carte épurée** où chaque territoire est teinté selon son nombre de
+  participants : départements, puis intercommunalités, puis communes quand on zoome ;
 - les **chiffres clés** : participants, communes, départements, part localisée ;
 - les **classements** des communes et des départements ;
-- si tu places le **lieu de l'événement** : des liens vers lui, la distance du plus
-  lointain et la distance médiane ;
+- si tu places le **lieu de l'événement** : la distance du plus lointain et la
+  distance médiane ;
 - une **image PNG** prête à publier, et une **carte partageable** (JSON) qui ne contient
   que des communes et des effectifs.
 
@@ -34,11 +34,56 @@ C'est une page web statique : pas de serveur, pas de compte, pas d'installation.
 4. Dépose le fichier tel quel sur la page.
 
 La carte a besoin d'un **code postal** ou d'une **ville** par participant. Les
-colonnes sont reconnues automatiquement (champs du participant d'abord, ceux du
-payeur à défaut ; séparateur `;` ou `,`, UTF-8 ou fichier réenregistré par Excel).
-Si la détection échoue, une fenêtre te demande quelles colonnes utiliser. Si ton
-formulaire ne demande ni l'un ni l'autre, ajoute un champ « Code postal » pour
-tes prochaines inscriptions.
+colonnes sont reconnues automatiquement (séparateur `;` ou `,`, UTF-8 ou fichier
+réenregistré par Excel), quelle que soit la façon dont ton formulaire pose la question :
+
+| Ce que demande le formulaire | Ce que fait l'outil |
+| --- | --- |
+| un champ « Code postal » seul | la commune vient du code postal (secteur s'il est partagé) |
+| un champ unique « Ville/Code postal » (« 86000 Poitiers », « Poitiers 86000 ») | le code postal et la ville sont lus dans le même champ, dans les deux ordres |
+| une « Ville » seule | la commune est cherchée par son nom exact |
+| rien, sauf l'adresse du payeur | l'adresse, le code postal et la ville du payeur servent à défaut |
+| rien du tout | un message explique pourquoi aucune carte n'est possible, au lieu d'une carte vide |
+
+Si la détection échoue, tu peux choisir les colonnes à la main. Si ton formulaire ne
+demande rien de tout cela, ajoute un champ « Code postal » pour tes prochaines
+inscriptions.
+
+## Lire la carte
+
+**Jamais de point : la commune est l'unité la plus fine.** Aucun participant n'est
+dessiné à un endroit précis, à aucun niveau de zoom ; on ne voit que des territoires
+teintés et leur effectif.
+
+| Échelle | Territoires teintés |
+| --- | --- |
+| France entière | les **départements** |
+| une région (zoom 6,5 et plus) | les **intercommunalités** (EPCI) |
+| un département (zoom 8,5 et plus) | les **communes** |
+
+- La légende dit quel niveau est affiché (« par département », « par
+  intercommunalité », « par commune ») et donne ses classes de couleur.
+- Cliquer sur un département ou une intercommunalité zoome au niveau suivant. Au
+  survol, une infobulle donne le nom et l'effectif ; sur un écran tactile, un premier
+  toucher montre l'infobulle, un second zoome.
+- **Classes de couleur** : 5 classes en progression géométrique entre le plus petit et
+  le plus grand effectif du niveau affiché, arrondies à des nombres ronds (1, 2, 3, 5,
+  10, 15, 20, 30, 50, 100…). Elles sont calculées sur tous les territoires du niveau,
+  donc restent les mêmes tant qu'on y reste, que l'événement compte 30 ou 3 000
+  participants. Avec 5 effectifs différents ou moins, une classe par effectif. Une
+  classe peut rester vide : un seul gros territoire garde la teinte la plus foncée.
+- **Secteurs** : au niveau commune, toutes les communes d'un code postal partagé dont
+  la commune n'est pas écrite reçoivent une même teinte pâle hachurée, avec
+  l'infobulle « Secteur 26800 : 8 participants dont la commune n'est pas précisée ».
+  Une commune du secteur qui a aussi ses propres participants garde sa teinte, et son
+  infobulle cite le secteur. Au niveau intercommunalité, **un secteur compte en entier
+  pour l'EPCI qui réunit le plus d'habitants de ses communes** (à égalité, le plus
+  petit code SIREN), même si sa commune la plus peuplée est dans un autre EPCI. Au
+  niveau département, la règle est la même.
+- Les contours des départements sont servis avec la page ; ceux des intercommunalités
+  et des communes sont demandés à l'API Géo, seulement ceux qui servent. Tant qu'un
+  niveau n'est pas complet, la carte garde le précédent et la légende montre la
+  progression (l'API peut mettre plusieurs secondes par contour).
 
 ## Ce qui reste privé, ce qui part
 
@@ -48,16 +93,19 @@ Le fichier est lu **dans ton navigateur** et n'est envoyé nulle part.
 | --- | --- |
 | Noms, e-mails, téléphones, adresses, dates de naissance | Nulle part : ils restent dans la page |
 | Codes postaux, noms de commune | [API Géo](https://geo.api.gouv.fr/) de l'État, pour trouver les communes |
+| Codes des communes trouvées et de leurs intercommunalités | API Géo, pour dessiner leurs contours |
 | Adresse tapée dans « Lieu de l'événement » | [Géoplateforme de l'IGN](https://geoservices.ign.fr/documentation/services/services-geoplateforme/geocodage), seulement si tu utilises la recherche |
 | Rien de tes données | Fond de carte [OpenFreeMap](https://openfreemap.org/), bibliothèque [MapLibre](https://maplibre.org/) via jsDelivr |
 
-Les requêtes à l'API Géo ne contiennent qu'un code postal ou un nom de commune,
-sans rien qui relie ces valeurs à une personne. La police et la lecture des
-fichiers Excel ([SheetJS](https://sheetjs.com/)) sont servies avec la page.
+Les requêtes à l'API Géo ne contiennent qu'un code postal, un nom ou un code de
+commune ou d'intercommunalité, sans rien qui relie ces valeurs à une personne. La
+police, les contours des départements et la lecture des fichiers Excel
+([SheetJS](https://sheetjs.com/)) sont servis avec la page.
 
-Le JSON exporté ne contient que les communes, leurs coordonnées et leurs effectifs.
-Attention tout de même : dans un petit village, « 1 participant » peut suffire à
-reconnaître quelqu'un. Garde-le en tête avant de publier.
+Le JSON exporté ne contient que les communes, leurs codes, leurs coordonnées (centre
+de la commune) et leurs effectifs. Attention tout de même : dans un petit village,
+« 1 participant » peut suffire à reconnaître quelqu'un. Garde-le en tête avant de
+publier.
 
 ## Comment les communes sont trouvées
 
@@ -67,8 +115,9 @@ reconnaître quelqu'un. Garde-le en tête avant de publier.
   Tournon-sur-Rhône) ou avec une petite faute de frappe, mais seulement parmi les
   communes de ce code postal.
 - **Code postal partagé, commune non écrite** : le participant compte dans un
-  **« Secteur 26120 »**, placé au barycentre des communes du code postal pondéré par
-  leur population, avec la liste de ces communes. Jamais la plus peuplée par défaut.
+  **« Secteur 26120 »**, qui garde la liste des communes du code postal (noms et codes
+  INSEE). Jamais la plus peuplée par défaut. Son centre, pour les distances, est le
+  barycentre de ces communes pondéré par leur population.
 - **Ville sans code postal** : seulement si le nom correspond **exactement** à une
   commune (sinon « Bellevue », un lieu-dit, deviendrait une commune de Haute-Garonne).
   Entre homonymes, celui du département principal de l'événement, puis le plus peuplé.
@@ -87,10 +136,19 @@ exclusions et la liste des lignes non localisées, pour les corriger à la sourc
 - **Image** : bouton « Image de la carte (PNG) », avec le titre, les chiffres, la
   légende et les crédits.
 - **Carte partageable** : bouton « Carte partageable (JSON) ». Dépose ce fichier sur
-  la page pour retrouver la carte sans le fichier d'origine, ou publie-le quelque part
-  (dépôt GitHub, gist…) et partage le lien
+  la page pour retrouver la même carte sans le fichier d'origine, ou publie-le quelque
+  part (dépôt GitHub, gist…) et partage le lien
   `https://juulieen.github.io/carte-participants-helloasso/?data=<adresse du JSON>`
   (le serveur qui héberge le JSON doit autoriser CORS, ce que fait GitHub).
+
+Format du JSON (version 2) : pour chaque commune, `id`, `nom`, `dept`, `insee` (code
+INSEE de la commune), `epci` (code SIREN de son intercommunalité, vide pour les
+quelques communes qui n'en ont pas), `lng`/`lat` (centre) et `count` ; pour un
+secteur, `id` vaut `cp:26120`, `insee` est la liste des codes de ses communes, dans
+l'ordre de `communes` (leurs noms), et `epci` celui qui réunit le plus d'habitants.
+Suivent les totaux par département (`departements`) et par intercommunalité
+(`epcis`). Les cartes de version 1 se rechargent toujours : la page retrouve les
+codes manquants avec les contours.
 
 Autres paramètres d'adresse :
 
@@ -104,19 +162,26 @@ Autres paramètres d'adresse :
 
 - Les **secteurs** sont une approximation honnête, pas une position : ils disent
   « quelque part dans ce code postal ».
+- Les contours des départements ne couvrent que la métropole : à l'échelle de la France,
+  les départements d'outre-mer ne sont pas teintés (ils figurent dans le classement,
+  et sur la carte dès le niveau intercommunalité).
+- Les contours des intercommunalités et des communes viennent de l'API Géo à chaque
+  ouverture : sans elle, la carte reste au niveau département.
 - Une ville mal écrite **sans** code postal n'est pas devinée : elle reste dans la
   liste des non localisés plutôt que d'atterrir au mauvais endroit.
 - Les adresses à l'étranger ne sont pas placées (l'API Géo ne couvre que la France,
   outre-mer compris). Une colonne « Pays » est utilisée si elle existe.
-- La carte place la commune, jamais l'adresse.
+- La carte teinte la commune, jamais l'adresse.
 - Il faut une connexion pour l'API Géo et le fond de carte.
 
 ## Ligne de commande : directement depuis l'API HelloAsso
 
 [`cli/helloasso_carte.py`](cli/helloasso_carte.py) (Python 3 standard, sans
 dépendance) lit les commandes d'un formulaire par l'API HelloAsso et écrit le même
-JSON agrégé, que la page sait ouvrir. Pratique pour mettre à jour une carte chaque
-semaine sans repasser par l'export.
+JSON agrégé (même format, mêmes règles de secteur et d'intercommunalité), que la page
+sait ouvrir. Pratique pour mettre à jour une carte chaque semaine sans repasser par
+l'export. Un test commun (`test/parite.json`) vérifie que la page et le script écrivent
+exactement le même JSON pour la même entrée.
 
 Crée un client API dans l'espace d'administration HelloAsso de l'association
 (rubrique consacrée à l'API), puis :
@@ -133,7 +198,9 @@ python3 cli/helloasso_carte.py --formulaire mon-evenement-2027 \
 
 Options : `--type Membership` pour une campagne d'adhésion, `--titre`, `--lieu`
 (adresse à chercher ou `lng,lat`), `--garder-attente`. Les lignes non localisées
-sont affichées dans le terminal, jamais écrites dans le JSON.
+sont affichées dans le terminal, jamais écrites dans le JSON. Si aucun participant
+n'a de code postal, de ville ni d'adresse (même chez le payeur), le script le dit et
+n'écrit pas de carte vide.
 
 Pièges de l'API rencontrés en vrai, et gérés par le script :
 
@@ -162,17 +229,19 @@ besoin d'un serveur, et la police est remplacée par celle du système.
 | Fichier | Rôle |
 | --- | --- |
 | `index.html`, `style.css` | la page |
-| `js/resolve.js` | lecture des fichiers, colonnes, résolution des communes, agrégats (sans DOM, testé sous Node) |
-| `js/app.js` | carte, panneau, exports |
+| `js/resolve.js` | lecture des fichiers, colonnes, résolution des communes, agrégats, classes de couleur, position des chiffres (sans DOM, testé sous Node) |
+| `js/app.js` | carte en aplats, chargement des contours, panneau, exports |
+| `data/departements.js` | contours simplifiés des départements (voir Crédits) |
 | `cli/helloasso_carte.py` | la même résolution en Python, branchée sur l'API HelloAsso |
 | `demo/participants-demo.csv` | données inventées au format d'un export HelloAsso |
-| `test/`, `cli/test_*.py` | tests |
+| `test/`, `cli/test_*.py` | tests ; `test/parite.json` est partagé par les deux |
 | `fonts/`, `vendor/` | police Archivo et SheetJS, servis avec la page |
 
 ## Crédits
 
 - Fond de carte : [OpenFreeMap](https://openfreemap.org/), © [OpenMapTiles](https://openmaptiles.org/), données © [contributeurs OpenStreetMap](https://www.openstreetmap.org/copyright).
-- Communes : [API Géo](https://geo.api.gouv.fr/) (DINUM). Recherche d'adresse : Géoplateforme (IGN).
+- Communes, intercommunalités et leurs contours : [API Géo](https://geo.api.gouv.fr/) (DINUM). Recherche d'adresse : Géoplateforme (IGN).
+- Contours des départements : [IGN Admin Express COG](https://geoservices.ign.fr/adminexpress) (édition 2018), sous [Licence Ouverte](https://www.etalab.gouv.fr/licence-ouverte-open-licence/), dans la version simplifiée de [france-geojson](https://github.com/gregoiredavid/france-geojson) (Grégoire David) ; coordonnées arrondies à 3 décimales pour ce dépôt.
 - [MapLibre GL JS](https://maplibre.org/) (BSD-3), [SheetJS](https://sheetjs.com/) Community Edition (Apache 2.0, voir `vendor/`), police [Archivo](https://github.com/Omnibus-Type/Archivo) (SIL OFL, voir `fonts/OFL.txt`).
 
 ## Licence
@@ -186,10 +255,14 @@ ni approuvé par HelloAsso.
 
 **HelloAsso participants map.** Drop the participant export (`.xlsx` or `.csv`) of a
 [HelloAsso](https://www.helloasso.com/) event and see where your participants come
-from: proportional bubbles per French commune, key figures, rankings, distances to
-the venue, PNG and aggregated JSON export. Unofficial and not affiliated with
-HelloAsso. The file never leaves the browser: only postcodes and commune names are
-sent to the French government's Geo API. Shared postcodes are resolved from the
-written town name, or counted as a "sector" placed at the population-weighted
-centroid; waiting-list rows are excluded. A dependency-free Python CLI builds the
-same map from the HelloAsso API. MIT licensed.
+from: a shaded map, key figures, rankings, distances to the venue, PNG and
+aggregated JSON export. Unofficial and not affiliated with
+HelloAsso. The map only shows shaded areas, never points: departments, then
+intercommunal bodies (EPCI), then communes as you zoom in, with 5 rounded classes
+computed on the level shown. The file never leaves the browser: only postcodes,
+commune names and commune/EPCI codes are sent to the French government's Geo API.
+Shared postcodes are resolved from the written town name, or counted as a hatched
+"sector" (attributed to the EPCI with the most inhabitants among its communes);
+waiting-list rows are excluded. A dependency-free Python CLI builds the same JSON
+from the HelloAsso API. Department outlines: IGN Admin Express (Licence Ouverte).
+MIT licensed.
