@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carte des participants HelloAsso</title>
+<meta name="description" content="Dépose l'export HelloAsso de ton événement et vois d'où viennent tes participants. Le fichier ne quitte pas ton navigateur.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:title" content="Carte des participants HelloAsso">
+<meta property="og:description" content="Dépose l'export HelloAsso de ton événement, vois d'où viennent tes participants.">
+<meta property="og:image" content="https://juulieen.github.io/carte-participants-helloasso/docs/apercu.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='11' cy='19' r='8' fill='%230b6b74'/%3E%3Ccircle cx='23' cy='10' r='5' fill='%230b6b74' opacity='.7'/%3E%3Ccircle cx='24' cy='24' r='3' fill='%23f0b400'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css" integrity="sha384-uTttxo/aOKbdE5RlD/SPzSDoDmNvGlUYPjONi2MN/b7c9HPSvW07OIuyP7uL6jxK" crossorigin="anonymous">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Thème choisi lors d'une visite précédente, appliqué avant l'affichage.
+  try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body>
+<a class="skip" href="#panneau">Aller aux commandes</a>
+
+<div class="app" id="app">
+  <aside class="panel" id="panneau" tabindex="-1">
+    <header class="masthead">
+      <h1 class="masthead__title">Carte des participants</h1>
+      <p class="masthead__lede">Dépose l'export HelloAsso de ton événement&nbsp;: la carte montre d'où viennent tes participants.</p>
+    </header>
+
+    <div class="alert" id="alerte" role="alert" hidden></div>
+
+    <!-- Accueil -->
+    <section class="intro" id="accueil" aria-labelledby="accueil-titre">
+      <h2 class="visually-hidden" id="accueil-titre">Charger un fichier</h2>
+      <div class="drop" id="zone-depot">
+        <p class="drop__main">Dépose ici le fichier <span class="nowrap">.xlsx</span> ou <span class="nowrap">.csv</span></p>
+        <p class="drop__sub">ou une carte déjà partagée (<span class="nowrap">.json</span>)</p>
+        <button type="button" class="btn btn--primary" id="choisir">Choisir un fichier</button>
+        <input type="file" id="fichier" accept=".xlsx,.xls,.csv,.txt,.tsv,.json" hidden>
+      </div>
+      <button type="button" class="btn btn--quiet btn--wide" id="demo">Essayer avec des données de démonstration</button>
+
+      <details class="fold">
+        <summary>Où trouver l'export dans HelloAsso&nbsp;?</summary>
+        <ol class="steps">
+          <li>Dans ton espace HelloAsso, ouvre l'événement (ou la campagne d'adhésion).</li>
+          <li>Va dans l'onglet des participants (ou des adhérents).</li>
+          <li>Clique sur <b>Exporter</b>, en Excel ou en CSV.</li>
+          <li>Dépose le fichier téléchargé ici, sans le modifier.</li>
+        </ol>
+        <p class="fine">La carte a besoin d'un code postal ou d'une ville par participant. Si ton formulaire ne les demande pas, ajoute un champ «&nbsp;Code postal&nbsp;» pour les prochaines inscriptions.</p>
+      </details>
+
+      <div class="privacy">
+        <h3 class="privacy__title">Ce qui sort de ton ordinateur</h3>
+        <p>Le fichier reste dans ce navigateur&nbsp;: il n'est envoyé nulle part. Seuls les <b>codes postaux</b> et les <b>noms de commune</b> partent vers l'<a href="https://geo.api.gouv.fr/" rel="noopener">API Géo de l'État</a> pour placer les communes. Les noms, e-mails, adresses et dates de naissance ne quittent pas la page.</p>
+      </div>
+    </section>
+
+    <!-- Progression -->
+    <section class="progress" id="progression" hidden aria-labelledby="progression-titre">
+      <h2 class="progress__title" id="progression-titre">Recherche des communes…</h2>
+      <progress id="progression-barre" max="1" value="0"></progress>
+      <p class="progress__detail" id="progression-detail" role="status" aria-live="polite"></p>
+    </section>
+
+    <!-- Résultats -->
+    <section class="results" id="resultats" hidden aria-label="Résultats">
+      <label class="title-field">
+        <span class="visually-hidden">Nom de l'événement</span>
+        <textarea id="titre" rows="1" placeholder="Nom de l'événement (facultatif)" maxlength="90" autocomplete="off" spellcheck="false"></textarea>
+      </label>
+
+      <p class="headline" id="chiffres" tabindex="-1"></p>
+      <p class="subline" id="chiffres-detail"></p>
+      <p class="subline subline--distance" id="distances" hidden></p>
+
+      <section class="block" aria-labelledby="lieu-titre">
+        <h2 class="block__title" id="lieu-titre">Lieu de l'événement</h2>
+        <p class="block__hint" id="lieu-actuel">Facultatif&nbsp;: place-le pour tracer les liens et connaître les distances.</p>
+        <form class="venue" id="lieu-form" role="search">
+          <label class="visually-hidden" for="lieu-recherche">Adresse ou commune du lieu</label>
+          <input type="search" id="lieu-recherche" placeholder="Adresse ou commune" autocomplete="off">
+          <button type="submit" class="btn">Chercher</button>
+        </form>
+        <ul class="venue-results" id="lieu-resultats" hidden></ul>
+        <div class="venue-actions">
+          <button type="button" class="btn btn--quiet" id="lieu-pointer" aria-pressed="false">Pointer sur la carte</button>
+          <button type="button" class="btn btn--quiet" id="lieu-retirer" hidden>Retirer le lieu</button>
+        </div>
+        <label class="check" id="arcs-option" hidden><input type="checkbox" id="arcs" checked> Tracer les liens vers le lieu</label>
+      </section>
+
+      <section class="block" aria-labelledby="communes-titre">
+        <h2 class="block__title" id="communes-titre">Communes</h2>
+        <ol class="ranking" id="classement-communes"></ol>
+        <button type="button" class="btn btn--link" id="communes-tout" hidden></button>
+      </section>
+
+      <section class="block" aria-labelledby="depts-titre">
+        <h2 class="block__title" id="depts-titre">Départements</h2>
+        <ol class="ranking ranking--dept" id="classement-depts"></ol>
+        <button type="button" class="btn btn--link" id="depts-tout" hidden></button>
+      </section>
+
+      <details class="fold block" id="lecture">
+        <summary>Lecture du fichier</summary>
+        <div id="lecture-contenu"></div>
+      </details>
+
+      <section class="block exports" aria-labelledby="export-titre">
+        <h2 class="block__title" id="export-titre">Partager</h2>
+        <div class="exports__row">
+          <button type="button" class="btn btn--primary" id="export-png">Image de la carte (PNG)</button>
+          <button type="button" class="btn" id="export-json">Carte partageable (JSON)</button>
+        </div>
+        <p class="fine">Le JSON ne contient que les communes et leurs effectifs. Recharge-le ici pour retrouver la carte sans le fichier d'origine. Une commune avec un seul participant peut suffire à reconnaître quelqu'un dans un petit village&nbsp;: garde-le en tête avant de publier.</p>
+        <button type="button" class="btn btn--quiet btn--wide" id="recommencer">Charger un autre fichier</button>
+      </section>
+    </section>
+
+    <footer class="colophon">
+      <p>Outil libre et <b>non officiel</b>, sans lien avec HelloAsso. <a href="https://github.com/juulieen/carte-participants-helloasso" rel="noopener">Code source</a></p>
+      <button type="button" class="btn btn--link" id="theme" aria-live="polite">Thème&nbsp;: automatique</button>
+    </footer>
+  </aside>
+
+  <main class="stage" id="scene">
+    <div class="map" id="carte" role="region" aria-label="Carte des communes des participants"></div>
+    <div class="legend" id="legende" hidden></div>
+    <p class="map-hint" id="consigne-carte" hidden>Clique sur la carte pour placer le lieu. <kbd>Échap</kbd> pour annuler.</p>
+    <div class="drop-overlay" id="depot-global" hidden><p>Dépose le fichier pour l'ouvrir</p></div>
+  </main>
+</div>
+
+<dialog class="sheet" id="colonnes" aria-labelledby="colonnes-titre">
+  <form method="dialog" id="colonnes-form">
+    <h2 id="colonnes-titre">Où sont le code postal et la ville&nbsp;?</h2>
+    <p id="colonnes-intro">Choisis les colonnes de ton fichier. Les exemples viennent de tes premières lignes et restent sur ton ordinateur.</p>
+    <div class="sheet__fields" id="colonnes-champs"></div>
+    <div class="sheet__actions">
+      <button type="button" class="btn btn--quiet" id="colonnes-annuler">Annuler</button>
+      <button type="submit" class="btn btn--primary" id="colonnes-ok">Afficher la carte</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js" integrity="sha384-nXMl9YiLoSG5KBPTFgvxVuIqQQcqIvo0bFrvoEaGJC6r7IibIzF1S36Zbf/sKBtL" crossorigin="anonymous"></script>
+<script src="js/resolve.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
