@@ -18,12 +18,16 @@ Exemples :
 
 La résolution des communes est la même que celle de la page (js/resolve.js) :
 un code postal partagé est départagé par le nom de commune écrit ; sinon le
-participant compte dans un « secteur » placé au barycentre pondéré par la
-population. Une commune sans code postal n'est retenue que si son nom est exact.
+participant compte dans un « secteur » qui garde les codes INSEE de ses communes
+et compte pour l'intercommunalité (EPCI) qui réunit le plus d'habitants de ces
+communes. Une commune sans code postal n'est retenue que si son nom est exact.
+Pour la même entrée, le JSON écrit est le même que celui de la page
+(test commun : test/parite.json).
 """
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -39,8 +43,10 @@ from datetime import date
 HELLOASSO_API = "https://api.helloasso.com"
 GEO_API = "https://geo.api.gouv.fr"
 GEOCODER = "https://data.geopf.fr/geocodage"
-FIELDS = "nom,code,centre,codeDepartement,population"
+# L'EPCI (intercommunalité) sert à la vue « par intercommunalité » de la page.
+FIELDS = "nom,code,centre,codeDepartement,population,codeEpci,epci"
 FORMAT = "carte-participants-helloasso"
+VERSION = 2
 # Cloudflare, devant l'API HelloAsso, refuse l'agent par défaut de urllib (« Python-urllib »).
 USER_AGENT = "carte-participants-helloasso/1.0 (+https://github.com/juulieen/carte-participants-helloasso)"
 
@@ -179,8 +185,20 @@ def to_commune(c):
     centre = (c or {}).get("centre") or {}
     if not centre.get("coordinates"):
         return None
+    epci = c.get("epci") or {}
     return {"id": c["code"], "nom": c["nom"], "dept": c.get("codeDepartement") or "", "population": c.get("population") or 0,
+            "epci": c.get("codeEpci") or epci.get("code") or "", "epciNom": epci.get("nom") or "",
             "lng": centre["coordinates"][0], "lat": centre["coordinates"][1]}
+
+
+def top_key(totals):
+    """Clé du plus gros total ; à égalité, la plus petite clé (comme topKey() de resolve.js)."""
+    return min(totals, key=lambda k: (-totals[k], k)) if totals else ""
+
+
+def round4(x):
+    """Arrondi au 1/10 000 comme Math.round de JavaScript (demi vers le haut), pour des JSON identiques."""
+    return math.floor(x * 1e4 + 0.5) / 1e4
 
 
 def exact_homonyms(data, name):
@@ -222,15 +240,24 @@ def pick_by_text(cands, reg):
 
 
 def sector(cp, cands):
-    """Code postal partagé, commune non écrite : un secteur au barycentre pondéré par la population."""
+    """Code postal partagé, commune non écrite : un secteur au barycentre pondéré par la population.
+
+    Département et intercommunalité : ceux qui réunissent le plus d'habitants des communes du secteur.
+    """
     w = lambda c: max(c["population"], 1)  # noqa: E731
     total = sum(w(c) for c in cands)
-    depts = Counter()
+    depts, epcis, epci_names = {}, {}, {}
     for c in cands:
-        depts[c["dept"]] += w(c)
+        depts[c["dept"]] = depts.get(c["dept"], 0) + w(c)
+        if c.get("epci"):
+            epcis[c["epci"]] = epcis.get(c["epci"], 0) + w(c)
+            epci_names[c["epci"]] = c.get("epciNom") or ""
+    by_pop = sorted(cands, key=lambda c: -c["population"])
+    epci = top_key(epcis)
     return {
-        "id": f"cp:{cp}", "nom": f"Secteur {cp}", "dept": depts.most_common(1)[0][0], "population": total,
-        "communes": [c["nom"] for c in sorted(cands, key=lambda c: -c["population"])],
+        "id": f"cp:{cp}", "nom": f"Secteur {cp}", "dept": top_key(depts), "population": total,
+        "communes": [c["nom"] for c in by_pop], "codes": [c["id"] for c in by_pop],
+        "epci": epci, "epciNom": epci_names.get(epci, ""),
         "lng": sum(c["lng"] * w(c) for c in cands) / total,
         "lat": sum(c["lat"] * w(c) for c in cands) / total,
     }
@@ -286,7 +313,7 @@ def locate(reg, geo, prefer_dept="", names=True):
 
 def dominant_dept(results):
     counts = Counter(r["place"]["dept"] for r in results if r["status"] == "found" and r["how"] != "nom" and r["place"]["dept"])
-    return counts.most_common(1)[0][0] if counts else ""
+    return top_key(counts)
 
 
 def resolve_all(regs, geo, workers=6):
@@ -318,31 +345,65 @@ def aggregate(regs, results, exclude_waiting=True, exclude_cancelled=True):
         located += 1
         via_payer += reg["viaPayer"]
         p = r["place"]
-        c = by_id.setdefault(p["id"], {"id": p["id"], "nom": p["nom"], "dept": p["dept"], "lng": round(p["lng"], 4), "lat": round(p["lat"], 4), "count": 0,
-                                       **({"communes": p["communes"]} if "communes" in p else {})})
+        c = by_id.setdefault(p["id"], place_entry(p))
         c["count"] += 1
-    communes = sorted(by_id.values(), key=lambda c: (-c["count"], c["nom"]))
+    communes = sorted(by_id.values(), key=lambda c: (-c["count"], norm(c["nom"]), c["nom"]))
     return {"participants": participants, "located": located, "viaPayer": via_payer, "excluded": excluded,
             "unresolved": unresolved.most_common(), "communes": communes}
 
 
-def to_share(summary, title="", venue=None, dept_names=None):
+def place_entry(p):
+    """Commune ou secteur de la carte : `insee` est le code de la commune, ou la liste des codes du secteur."""
+    e = {"id": p["id"], "nom": p["nom"], "dept": p.get("dept") or "",
+         "insee": list(p["codes"]) if "codes" in p else p["id"],
+         "epci": p.get("epci") or "", "epciNom": p.get("epciNom") or "",
+         "lng": round4(p["lng"]), "lat": round4(p["lat"]), "count": 0}
+    if "communes" in p:
+        e["communes"] = list(p["communes"])
+    return e
+
+
+def epcis(communes):
+    """Effectifs par intercommunalité ; un secteur compte pour l'EPCI qui réunit le plus d'habitants de ses communes."""
+    by_code = {}
+    for c in communes:
+        if not c.get("epci"):
+            continue
+        e = by_code.setdefault(c["epci"], {"code": c["epci"], "nom": "", "count": 0})
+        if not e["nom"] and c.get("epciNom"):
+            e["nom"] = c["epciNom"]
+        e["count"] += c["count"]
+    return sorted(by_code.values(), key=lambda e: (-e["count"], e["code"]))
+
+
+def has_any_place(regs):
+    return any(r["cp"] or r["cpPadded"] or r["city"] or r["address"] for r in regs)
+
+
+NO_PLACE = ("Aucun participant n'a de code postal, de ville ni d'adresse (ni dans les champs du formulaire, "
+            "ni dans l'adresse du payeur) : impossible de placer qui que ce soit sur une carte. "
+            "Ajoute un champ « Code postal » au formulaire HelloAsso pour les prochaines inscriptions.")
+
+
+def to_share(summary, title="", venue=None, dept_names=None, generated_at=None):
     depts = Counter()
     for c in summary["communes"]:
         depts[c["dept"]] += c["count"]
     return {
         "format": FORMAT,
-        "version": 1,
+        "version": VERSION,
         "title": title,
-        "generatedAt": date.today().isoformat(),
-        "venue": {"name": venue.get("name", ""), "lng": round(venue["lng"], 4), "lat": round(venue["lat"], 4)} if venue else None,
+        "generatedAt": generated_at or date.today().isoformat(),
+        "venue": {"name": venue.get("name", ""), "lng": round4(venue["lng"]), "lat": round4(venue["lat"])} if venue else None,
         "totals": {
             "participants": summary["participants"], "located": summary["located"],
             "unresolved": summary["participants"] - summary["located"], "excluded": dict(summary["excluded"]),
         },
-        "communes": [{k: c[k] for k in ("id", "nom", "dept", "lng", "lat", "count", "communes") if k in c} for c in summary["communes"]],
+        "communes": [{k: c[k] for k in ("id", "nom", "dept", "insee", "epci", "lng", "lat", "count", "communes") if k in c}
+                     for c in summary["communes"]],
         "departements": [{"code": k, "nom": (dept_names or {}).get(k, ""), "count": v}
                          for k, v in sorted(depts.items(), key=lambda kv: (-kv[1], kv[0]))],
+        "epcis": epcis(summary["communes"]),
     }
 
 
@@ -517,6 +578,8 @@ def main(argv=None):
     regs, skipped = registrations(orders)
     if not regs:
         raise SystemExit("Aucune inscription trouvée dans ce formulaire.")
+    if not has_any_place(regs):
+        raise SystemExit(NO_PLACE)
     title = args.titre
     if not title:
         try:
@@ -538,7 +601,8 @@ def main(argv=None):
     s = summary
     sectors = sum(c["count"] for c in s["communes"] if "communes" in c)
     print(f"{s['participants']} participants, {s['located']} localisés, {len(s['communes'])} communes ou secteurs, "
-          f"{len(share['departements'])} départements ; {sectors} comptés au code postal seulement.", file=sys.stderr)
+          f"{len(share['epcis'])} intercommunalités, {len(share['departements'])} départements ; "
+          f"{sectors} comptés au code postal seulement.", file=sys.stderr)
     if s["excluded"]["attente"] or s["excluded"]["annule"]:
         print(f"Exclus : {s['excluded']['attente']} en liste d'attente, {s['excluded']['annule']} annulés ou remboursés.", file=sys.stderr)
     if skipped:
