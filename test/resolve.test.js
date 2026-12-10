@@ -582,3 +582,66 @@ test('parité : même entrée, même JSON que cli/helloasso_carte.py (test/parit
   assert.deepEqual(share, fx.expected);
   assert.deepEqual(Object.fromEntries(share.departements.map(d => [d.code, d.nom])), fx.deptNames);
 });
+
+/* ---------- index local des communes (data/communes.json) */
+
+/** Réponses de l'API (format réel) → données au format de data/communes.json. */
+function indexFrom(...lists) {
+  const byCode = new Map(), epcis = {};
+  for (const [cp, list] of lists.flatMap(l => Object.entries(l))) {
+    for (const c of list) {
+      const row = byCode.get(c.code) || [c.code, c.nom, [], c.centre.coordinates[0], c.centre.coordinates[1], c.codeDepartement, c.population, c.codeEpci || ''];
+      if (/^\d[\dAB]\d{3}$/.test(cp) && !row[2].includes(cp)) row[2].push(cp);
+      if (c.epci) epcis[c.epci.code] = c.epci.nom;
+      byCode.set(c.code, row);
+    }
+  }
+  return { epcis, communes: [...byCode.values()].map(r => [r[0], r[1], r[2].join(' '), ...r.slice(3)]) };
+}
+
+test('index local : répond comme l’API Géo', () => {
+  const geo = R.localGeo(indexFrom(POSTCODES, NAMES));
+  assert.deepEqual(geo.postcode('26000').map(R.toCommune), POSTCODES['26000'].map(R.toCommune));
+  assert.deepEqual(geo.postcode('26120').map(c => c.code).sort(), POSTCODES['26120'].map(c => c.code).sort());
+  assert.deepEqual(geo.postcode('99999'), []);
+  // Recherche par nom : homonymes exacts seulement, accents, casse et « St » compris.
+  assert.deepEqual(R.exactHomonyms(geo.name('saint vallier'), 'saint vallier').map(c => c.id).sort(), ['16340', '26333', '71475']);
+  assert.deepEqual(geo.name('ST-VALLIER').length, 3);
+  assert.deepEqual(geo.name('bellevue'), []);
+  assert.equal(geo.epciDept(AGGLO[0]), '26');
+  assert.equal(geo.epciNom(AGGLO[0]), AGGLO[1]);
+  assert.equal(R.toCommune(geo.commune('07102')).epci, '');
+});
+
+test('index local : même carte qu’avec l’API (fixture de parité)', async () => {
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'parite.json'), 'utf8'));
+  const geo = R.localGeo(indexFrom(fx.postcodes, fx.names));
+  const api = { postcode: async cp => geo.postcode(cp), name: async n => geo.name(n) };
+  const { results } = await R.resolveAll(fx.regs, api);
+  assert.deepEqual(R.toShare(R.aggregate(fx.regs, results), fx.meta), fx.expected);
+});
+
+test('données servies : chaque commune et chaque intercommunalité a son contour', () => {
+  const root = path.join(__dirname, '..', 'data');
+  const geo = R.localGeo(JSON.parse(fs.readFileSync(path.join(root, 'communes.json'), 'utf8')));
+  assert.ok(geo.size > 34000, `${geo.size} communes`);
+  assert.deepEqual(geo.postcode('86000').map(c => c.nom), ['Poitiers']);
+  assert.deepEqual(geo.postcode('75018').map(c => c.code), ['75056']);
+  const data = JSON.parse(fs.readFileSync(path.join(root, 'communes.json'), 'utf8'));
+  const codes = new Map();
+  const shapes = (kind, dept) => {
+    const key = kind + '/' + dept;
+    if (!codes.has(key)) {
+      const file = path.join(root, 'contours', kind, dept + '.json');
+      const topo = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+      codes.set(key, new Set(topo ? Object.values(topo.objects)[0].geometries.map(g => g.properties.c) : []));
+    }
+    return codes.get(key);
+  };
+  const missing = [];
+  for (const [code, , , , , dept, , epci] of data.communes) {
+    if (!shapes('communes', dept).has(code)) missing.push('commune ' + code);
+    if (epci && !shapes('epci', geo.epciDept(epci)).has(epci)) missing.push('epci ' + epci);
+  }
+  assert.deepEqual(missing, []);
+});

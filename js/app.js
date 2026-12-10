@@ -25,6 +25,8 @@
   };
   const CUSTOM_STYLE = httpUrl(params.get('style'));
   const GEO_API = 'https://geo.api.gouv.fr';
+  // Index des communes et contours servis avec la page (outils/donnees-geo.mjs).
+  const LOCAL = { index: 'data/communes.json', contours: 'data/contours' };
   const GEOCODER = 'https://data.geopf.fr/geocodage';
   const FRANCE = [[-5.3, 41.3], [9.7, 51.2]];
   const DEMO = {
@@ -123,9 +125,25 @@
     throw last;
   }
 
-  const geoApi = {
+  const remoteGeo = {
     postcode: cp => getJSON(`${GEO_API}/communes?codePostal=${encodeURIComponent(cp)}&fields=${R.GEO_FIELDS}&format=json`),
     name: n => getJSON(`${GEO_API}/communes?nom=${encodeURIComponent(n)}&fields=${R.GEO_FIELDS}&boost=population&limit=20&format=json`),
+  };
+
+  // L'index local répond tout de suite et rien ne quitte le navigateur. L'API Géo
+  // (qui répond parfois en 8 à 10 secondes) ne sert que si l'index n'a pas pu se charger.
+  let localIndex = null;
+  function loadIndex() {
+    if (!localIndex) {
+      localIndex = getJSON(LOCAL.index, { tries: 2, timeout: 30000 })
+        .then(R.localGeo)
+        .catch(e => { console.warn('[index]', e && e.message); localIndex = null; return null; });
+    }
+    return localIndex;
+  }
+  const geoApi = {
+    async postcode(cp) { const geo = await loadIndex(); return geo ? geo.postcode(cp) : remoteGeo.postcode(cp); },
+    async name(n) { const geo = await loadIndex(); return geo ? geo.name(n) : remoteGeo.name(n); },
   };
 
   function loadScript(src) {
@@ -207,8 +225,9 @@
 
   /* ------------------------------------------------------------ contours */
 
-  // Départements : fichier servi avec la page. Intercommunalités et communes :
-  // demandés à l'API Géo, seulement ceux qui servent, et gardés pour la session.
+  // Départements : fichier servi avec la page. Intercommunalités et communes : fichiers
+  // servis avec la page, un par département, chargés seulement s'ils servent ; l'API Géo
+  // ne sert qu'en secours. Tout est gardé pour la session.
   const contours = {
     dept: new Map(),          // code → { nom, geometry, label, box }
     epci: new Map(),          // code EPCI → idem
@@ -295,9 +314,51 @@
     }
   }
 
+  // Contours d'un département (TopoJSON) : code → géométrie, ou null si le fichier manque.
+  const deptShapes = new Map();
+  function shapesOf(kind, dept) {
+    const key = kind + '/' + dept;
+    if (!deptShapes.has(key)) {
+      deptShapes.set(key, getJSON(`${LOCAL.contours}/${key}.json`, { tries: 2, timeout: 30000 })
+        .then(topo => {
+          const fc = topojson.feature(topo, Object.values(topo.objects)[0]);
+          return new Map(fc.features.map(f => [f.properties.c, f.geometry]));
+        })
+        .catch(e => { console.warn('[contours]', key, e && e.message); deptShapes.delete(key); return null; }));
+    }
+    return deptShapes.get(key);
+  }
+
+  /** Contours depuis les fichiers servis avec la page ; false s'il faut les demander à l'API Géo. */
+  async function localContour(task) {
+    const geo = await loadIndex();
+    if (!geo || typeof topojson === 'undefined') return false;
+    if (task.kind === 'epci') {
+      const dept = geo.epciDept(task.code);
+      const shapes = dept ? await shapesOf('epci', dept) : null;
+      const geometry = shapes && shapes.get(task.code);
+      if (!geometry) return false;
+      contours.epci.set(task.code, contourInfo(geometry, { nom: geo.epciNom(task.code) }));
+      return true;
+    }
+    const list = task.kind === 'commune' ? [geo.commune(task.code)].filter(Boolean) : geo.postcode(task.code);
+    if (!list.length) return false;
+    const found = [];
+    for (const c of list) {
+      const shapes = await shapesOf('communes', c.codeDepartement);
+      const geometry = shapes && shapes.get(c.code);
+      if (!geometry) return false;
+      found.push({ type: 'Feature', geometry, properties: { code: c.code, nom: c.nom, codeEpci: c.codeEpci || '', population: c.population } });
+    }
+    found.forEach(storeCommune);
+    if (task.kind === 'cp') contours.postcode.set(task.code, found.map(f => f.properties.code));
+    return true;
+  }
+
   async function fetchContour(task) {
     loading.active++;
     try {
+      if (await localContour(task)) return;
       if (task.kind === 'epci') {
         const f = await getJSON(`${GEO_API}/epcis/${encodeURIComponent(task.code)}?format=geojson&geometry=contour`, { timeout: 30000, tries: 2 });
         contours.epci.set(task.code, contourInfo(f.geometry, { nom: f.properties.nom || '' }));
@@ -578,8 +639,8 @@
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
-      customAttribution: 'Communes et intercommunalités : <a href="https://geo.api.gouv.fr/" rel="noopener">API Géo</a> · ' +
-        'Départements : <a href="https://geoservices.ign.fr/adminexpress" rel="noopener">IGN Admin Express</a> (Licence Ouverte)',
+      customAttribution: 'Communes : <a href="https://geo.api.gouv.fr/" rel="noopener">API Géo</a> · ' +
+        'Contours : <a href="https://geoservices.ign.fr/adminexpress" rel="noopener">IGN Admin Express</a> (Licence Ouverte)',
     }), 'bottom-right');
     map.on('style.load', installLayers);
     // Sur téléphone, les crédits (bouton « i ») ne recouvrent pas le bas de la carte au départ.
@@ -1706,6 +1767,8 @@
   setTheme(themeChoice());
   initMap();
   setView('accueil');
+  // L'index des communes (≈ 750 Ko compressés) se charge pendant qu'on cherche son fichier.
+  (window.requestIdleCallback || (fn => setTimeout(fn, 1200)))(() => loadIndex());
   const shared = httpUrl(params.get('data'));
   if (shared) loadSharedUrl(shared);
   else if (params.has('demo')) runDemo();

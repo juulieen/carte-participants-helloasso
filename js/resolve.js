@@ -267,6 +267,42 @@
     };
   }
 
+  /**
+   * Index local des communes (data/communes.json, écrit par outils/donnees-geo.mjs).
+   * Il répond comme l'API Géo, avec les mêmes objets : la résolution ne change pas,
+   * mais rien ne part sur le réseau et la réponse est immédiate.
+   *   geo.postcode(cp)    → communes de ce code postal (tableau, vide s'il est inconnu)
+   *   geo.name(nom)       → communes dont le nom normalisé est le même
+   *   geo.commune(code)   → commune d'un code INSEE, ou null
+   *   geo.epciDept(code)  → un département de l'intercommunalité (pour trouver son fichier de contours)
+   *   geo.epciNom(code)   → nom de l'intercommunalité
+   */
+  function localGeo(data) {
+    const byCode = new Map(), byCp = new Map(), byName = new Map(), epciDept = new Map();
+    const epciNoms = (data && data.epcis) || {};
+    const push = (map, key, value) => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
+    for (const row of (data && data.communes) || []) {
+      const [code, nom, cps, lng, lat, dept, population, epci] = row;
+      const c = { code, nom, centre: { type: 'Point', coordinates: [lng, lat] }, codeDepartement: dept, population: population || 0 };
+      if (epci) {
+        c.codeEpci = epci;
+        c.epci = { code: epci, nom: epciNoms[epci] || '' };
+        if (!epciDept.has(epci)) epciDept.set(epci, dept);
+      }
+      byCode.set(code, c);
+      for (const cp of String(cps || '').split(' ')) if (cp) push(byCp, cp, c);
+      push(byName, norm(nom), c);
+    }
+    return {
+      size: byCode.size,
+      postcode: cp => (byCp.get(String(cp)) || []).slice(),
+      name: n => (byName.get(norm(n)) || []).slice(),
+      commune: code => byCode.get(code) || null,
+      epciDept: code => epciDept.get(code) || '',
+      epciNom: code => epciNoms[code] || '',
+    };
+  }
+
   /** Comparaison simple et déterministe (la même qu'en Python : ordre des caractères). */
   function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
 
@@ -912,7 +948,7 @@
   return {
     norm, levenshtein, decodeText, sniffSeparator, parseCSV,
     detectColumns, findHeader, extractRegs, waitingColumnsUsed, isWaiting, cleanCity, hasAnyPlace, placeProblem,
-    toCommune, exactHomonyms, mentions, sector, topKey, nameQuery, locate, resolveAll, pool,
+    toCommune, exactHomonyms, localGeo, mentions, sector, topKey, nameQuery, locate, resolveAll, pool,
     haversineKm, aggregate, isSector, departements, epcis, sectorsByCommune, distances, toShare, fromShare,
     niceNumber, classBreaks, classOf, shadeOf, classLabels,
     bbox, labelPoint, polygonDistance,

@@ -80,10 +80,12 @@ teintés et leur effectif.
   pour l'EPCI qui réunit le plus d'habitants de ses communes** (à égalité, le plus
   petit code SIREN), même si sa commune la plus peuplée est dans un autre EPCI. Au
   niveau département, la règle est la même.
-- Les contours des départements sont servis avec la page ; ceux des intercommunalités
-  et des communes sont demandés à l'API Géo, seulement ceux qui servent. Tant qu'un
-  niveau n'est pas complet, la carte garde le précédent et la légende montre la
-  progression (l'API peut mettre plusieurs secondes par contour).
+- Tout ce qu'il faut pour trouver les communes et les dessiner est servi avec la page :
+  l'index des 35 000 communes (`data/communes.json`, chargé pendant que tu cherches
+  ton fichier) et les contours, un fichier par département, chargés seulement pour
+  les départements qui servent. La carte s'affiche en moins d'une seconde et ses
+  contours en deux ou trois. L'API Géo ne sert plus qu'en secours, si un fichier
+  manque.
 
 ## Ce qui reste privé, ce qui part
 
@@ -92,15 +94,15 @@ Le fichier est lu **dans ton navigateur** et n'est envoyé nulle part.
 | Donnée | Où elle va |
 | --- | --- |
 | Noms, e-mails, téléphones, adresses, dates de naissance | Nulle part : ils restent dans la page |
-| Codes postaux, noms de commune | [API Géo](https://geo.api.gouv.fr/) de l'État, pour trouver les communes |
-| Codes des communes trouvées et de leurs intercommunalités | API Géo, pour dessiner leurs contours |
+| Codes postaux, noms de commune | Nulle part : les communes sont cherchées dans l'index servi avec la page |
+| Codes des communes trouvées et de leurs intercommunalités | Nulle part en temps normal ; [API Géo](https://geo.api.gouv.fr/) de l'État seulement si un fichier de l'index ou des contours n'a pas pu se charger |
 | Adresse tapée dans « Lieu de l'événement » | [Géoplateforme de l'IGN](https://geoservices.ign.fr/documentation/services/services-geoplateforme/geocodage), seulement si tu utilises la recherche |
 | Rien de tes données | Fond de carte [OpenFreeMap](https://openfreemap.org/), bibliothèque [MapLibre](https://maplibre.org/) via jsDelivr |
 
-Les requêtes à l'API Géo ne contiennent qu'un code postal, un nom ou un code de
-commune ou d'intercommunalité, sans rien qui relie ces valeurs à une personne. La
-police, les contours des départements et la lecture des fichiers Excel
-([SheetJS](https://sheetjs.com/)) sont servis avec la page.
+En secours, les requêtes à l'API Géo ne contiennent qu'un code postal, un nom ou un
+code de commune ou d'intercommunalité, sans rien qui relie ces valeurs à une
+personne. La police, l'index des communes, les contours et la lecture des fichiers
+Excel ([SheetJS](https://sheetjs.com/)) sont servis avec la page.
 
 Le JSON exporté ne contient que les communes, leurs codes, leurs coordonnées (centre
 de la commune) et leurs effectifs. Attention tout de même : dans un petit village,
@@ -165,14 +167,15 @@ Autres paramètres d'adresse :
 - Les contours des départements ne couvrent que la métropole : à l'échelle de la France,
   les départements d'outre-mer ne sont pas teintés (ils figurent dans le classement,
   et sur la carte dès le niveau intercommunalité).
-- Les contours des intercommunalités et des communes viennent de l'API Géo à chaque
-  ouverture : sans elle, la carte reste au niveau département.
+- L'index et les contours sont une photo du Code officiel géographique : une commune
+  nouvelle créée depuis n'y est pas tant qu'on n'a pas relancé
+  `node outils/donnees-geo.mjs` (une fois par an suffit).
 - Une ville mal écrite **sans** code postal n'est pas devinée : elle reste dans la
   liste des non localisés plutôt que d'atterrir au mauvais endroit.
-- Les adresses à l'étranger ne sont pas placées (l'API Géo ne couvre que la France,
+- Les adresses à l'étranger ne sont pas placées (l'index ne couvre que la France,
   outre-mer compris). Une colonne « Pays » est utilisée si elle existe.
 - La carte teinte la commune, jamais l'adresse.
-- Il faut une connexion pour l'API Géo et le fond de carte.
+- Il faut une connexion pour le fond de carte.
 
 ## Ligne de commande : directement depuis l'API HelloAsso
 
@@ -220,6 +223,7 @@ Pièges de l'API rencontrés en vrai, et gérés par le script :
 python3 -m http.server 8000      # puis http://localhost:8000
 node --test                       # logique de lecture et de résolution (Node 18+)
 python3 -m unittest discover -s cli
+node outils/donnees-geo.mjs       # régénère data/communes.json et data/contours/ (une fois par an)
 ```
 
 Aucune étape de construction. La page marche aussi ouverte comme fichier local
@@ -232,17 +236,21 @@ besoin d'un serveur, et la police est remplacée par celle du système.
 | `js/resolve.js` | lecture des fichiers, colonnes, résolution des communes, agrégats, classes de couleur, position des chiffres (sans DOM, testé sous Node) |
 | `js/app.js` | carte en aplats, chargement des contours, panneau, exports |
 | `data/departements.js` | contours simplifiés des départements (voir Crédits) |
+| `data/communes.json` | index des communes : code INSEE, nom, codes postaux, centre, population, intercommunalité |
+| `data/contours/communes/`, `data/contours/epci/` | contours des communes et des intercommunalités, un fichier TopoJSON par département |
+| `outils/donnees-geo.mjs` | prépare l'index et les contours (API Géo, Etalab, [mapshaper](https://github.com/mbloch/mapshaper)) |
 | `cli/helloasso_carte.py` | la même résolution en Python, branchée sur l'API HelloAsso |
 | `demo/participants-demo.csv` | données inventées au format d'un export HelloAsso |
 | `test/`, `cli/test_*.py` | tests ; `test/parite.json` est partagé par les deux |
-| `fonts/`, `vendor/` | police Archivo et SheetJS, servis avec la page |
+| `fonts/`, `vendor/` | police Archivo, SheetJS et topojson-client, servis avec la page |
 
 ## Crédits
 
 - Fond de carte : [OpenFreeMap](https://openfreemap.org/), © [OpenMapTiles](https://openmaptiles.org/), données © [contributeurs OpenStreetMap](https://www.openstreetmap.org/copyright).
-- Communes, intercommunalités et leurs contours : [API Géo](https://geo.api.gouv.fr/) (DINUM). Recherche d'adresse : Géoplateforme (IGN).
+- Index des communes et des intercommunalités : [API Géo](https://geo.api.gouv.fr/) (DINUM), sous Licence Ouverte. Recherche d'adresse : Géoplateforme (IGN).
+- Contours des communes et des intercommunalités : [IGN Admin Express](https://geoservices.ign.fr/adminexpress) dans la version simplifiée à 100 m d'[Etalab](https://etalab-datasets.geo.data.gouv.fr/contours-administratifs/) (édition 2026), sous [Licence Ouverte](https://www.etalab.gouv.fr/licence-ouverte-open-licence/) ; une intercommunalité est la fusion de ses communes.
 - Contours des départements : [IGN Admin Express COG](https://geoservices.ign.fr/adminexpress) (édition 2018), sous [Licence Ouverte](https://www.etalab.gouv.fr/licence-ouverte-open-licence/), dans la version simplifiée de [france-geojson](https://github.com/gregoiredavid/france-geojson) (Grégoire David) ; coordonnées arrondies à 3 décimales pour ce dépôt.
-- [MapLibre GL JS](https://maplibre.org/) (BSD-3), [SheetJS](https://sheetjs.com/) Community Edition (Apache 2.0, voir `vendor/`), police [Archivo](https://github.com/Omnibus-Type/Archivo) (SIL OFL, voir `fonts/OFL.txt`).
+- [MapLibre GL JS](https://maplibre.org/) (BSD-3), [SheetJS](https://sheetjs.com/) Community Edition (Apache 2.0, voir `vendor/`), [topojson-client](https://github.com/topojson/topojson-client) (ISC, voir `vendor/`), police [Archivo](https://github.com/Omnibus-Type/Archivo) (SIL OFL, voir `fonts/OFL.txt`).
 
 ## Licence
 
@@ -259,10 +267,12 @@ from: a shaded map, key figures, rankings, distances to the venue, PNG and
 aggregated JSON export. Unofficial and not affiliated with
 HelloAsso. The map only shows shaded areas, never points: departments, then
 intercommunal bodies (EPCI), then communes as you zoom in, with 5 rounded classes
-computed on the level shown. The file never leaves the browser: only postcodes,
-commune names and commune/EPCI codes are sent to the French government's Geo API.
+computed on the level shown. The file never leaves the browser, and neither do
+postcodes or town names: the commune index and the outlines (one file per
+department) are served with the page; the French government's Geo API is only a
+fallback. The map shows up in under a second.
 Shared postcodes are resolved from the written town name, or counted as a hatched
 "sector" (attributed to the EPCI with the most inhabitants among its communes);
 waiting-list rows are excluded. A dependency-free Python CLI builds the same JSON
-from the HelloAsso API. Department outlines: IGN Admin Express (Licence Ouverte).
+from the HelloAsso API. Outlines: IGN Admin Express via Etalab (Licence Ouverte).
 MIT licensed.
