@@ -632,7 +632,8 @@
 
     sent.clear();
     for (const [id, fc] of Object.entries(sourceData(buildView()))) {
-      map.addSource(id, { type: 'geojson', data: fc });
+      // Les chiffres ont un identifiant : celui qu'on survole s'efface (voir fadeLabel).
+      map.addSource(id, { type: 'geojson', data: fc, ...(id.startsWith('chiffres-') ? { generateId: true } : {}) });
       sent.set(id, signature(fc));
     }
     map.addSource('survol', { type: 'geojson', data: EMPTY });
@@ -696,7 +697,7 @@
         'symbol-sort-key': ['-', ['get', 'n']],
         'text-padding': 1,
       },
-      paint: { 'text-color': shadeMatch(c.inks) },
+      paint: { 'text-color': shadeMatch(c.inks), 'text-opacity': ['case', ['boolean', ['feature-state', 'efface'], false], 0.1, 1] },
     });
     numbers('chiffres-dept', 12);
     numbers('chiffres-epci', 12);
@@ -908,6 +909,24 @@
     return f ? view.territories.get(f.properties.id) : null;
   }
 
+  /** Chiffre survolé : presque effacé, pour voir le territoire qu'il couvre. */
+  const LABEL_LAYERS = ['chiffres-dept', 'chiffres-epci', 'chiffres-com'];
+  let faded = null;
+  function fadeLabel(point) {
+    const layers = point ? LABEL_LAYERS.filter(id => map.getLayer(id)) : [];
+    const hit = layers.length ? map.queryRenderedFeatures(point, { layers })[0] : null;
+    const same = hit && faded && hit.source === faded.source && hit.id === faded.id;
+    if (faded && !same) {
+      if (map.getSource(faded.source)) map.setFeatureState(faded, { efface: false });
+      faded = null;
+    }
+    if (hit && hit.id !== undefined && !same) {
+      faded = { source: hit.source, id: hit.id };
+      map.setFeatureState(faded, { efface: true });
+    }
+    return Boolean(hit);
+  }
+
   function bindMapEvents() {
     const canvas = map.getCanvasContainer();
     for (const type of ['pointerdown', 'pointermove']) canvas.addEventListener(type, e => { lastPointer = e.pointerType || 'mouse'; }, true);
@@ -918,14 +937,18 @@
       frame = requestAnimationFrame(() => {
         frame = 0;
         const t = territoryAt(e.point);
+        const overLabel = fadeLabel(e.point);
         map.getCanvas().style.cursor = t ? 'pointer' : '';
         if (pinned) return;
         if (!t) { if (hovered) { setHover(null); closePopup(); } return; }
         if (!hovered || hovered.id !== t.id) setHover(t);
-        openPopup(e.lngLat, t, false);
+        // Sur un chiffre : pas d'infobulle, elle cacherait ce qu'on veut voir.
+        if (overLabel) closePopup();
+        else openPopup(e.lngLat, t, false);
       });
     });
     map.getCanvas().addEventListener('mouseleave', () => {
+      fadeLabel(null);
       if (state.picking || pinned) return;
       setHover(null);
       closePopup();
